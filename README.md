@@ -1,20 +1,21 @@
 # CarbonBrain — 100% Pure C++17 / CUDA Continual Language Model (`language-model` branch)
 
-**0% Python | 0% PyTorch | 0% cuBLAS | 0% External Tokenizer (Byte-Level) | O(1) Inference VRAM**
+**0% Python | 0% PyTorch | 0% cuBLAS | 0% External Tokenizer | Immutable SHA-256 Snapshots & Instant Rollback**
 
-## Architecture: Fixed Fast Core Trunk + Grow-On-Demand Modular Skill Chips (`CB4L`)
-- **Fixed Core Trunk (`12.1M` params, `23.11 MB` FP16):** Byte embeddings (`256`), Causal Conv4, 8× **In-Register Warp-Reduced Causal Householder-WY Geometric State-Space** + **WMMA Tensor-Core SwiGLU FFN** (`54,000+ tok/s` pure-CUDA training on RTX 5050).
-- **Growable Modular Skill Chips (`+0.94 MB` FP16 each):** When a domain saturates, freeze the active chip permanently (**`0.0000` forgetting**) and append a fresh Skill Chip (`--spawn-chip`).
-- **`Faraid` Hybrid Cosine Router:** Automatically routes each prompt to the best matching Skill Chip — keeping live inference speed **100% constant (`~560 bytes/sec`)** whether you have 1 chip or 100 chips.
-- **`Barzakh` Nullspace Lock + Automatic Promotion Gate (`--sleep`):** Protects core directions during offline continual sleep and automatically rejects any candidate that degrades core fluency.
+## Architecture: Fixed Core Trunk + Grow-On-Demand Modular Skill Chips (`CB4L`)
+- **`src/carbon_lang_cuda.cu` + `src/carbon_lang_kernels.cuh`:** `12.1M` Core Trunk (`23.11 MB` FP16) + growable `+0.94 MB` Modular Skill Chips, in-register Causal Householder-WY, WMMA Tensor-Core trainer (`54k–57k tok/s`), `Barzakh` nullspace sleep, `Faraid` chip routing, O(1)-VRAM bare-metal chat (`~560 B/s`).
+- **`src/carbon_sleep_daemon.cpp`:** Standalone 24/7 snapshot continual-learning daemon with Anti-Poison Text Sieve, automatic quarantine, immutable versioned snapshots (`snapshots/gen_0000.cb4`, `gen_0001.cb4`, ...), `SHA-256` audit ledger, and one-command verified rollback (`--rollback <gen>`).
+- **`src/carbon_v3_cuda.cu` & `src/carbon_v3_baremetal.cpp`:** Standalone Q8_0 GPU (`__dp4a`) & single-core CPU (AVX-VNNI) `.carbon` inference engines.
 
-## Build & Run
+## Quick Start
 ```bash
 make
 ./build/carbon_lang_cuda --grad-check
-./build/carbon_lang_cuda --train books.txt --out weights/core.cb4 --steps 1000
-./build/carbon_lang_cuda --weights weights/core.cb4 --spawn-chip physics --sleep physics.txt --anchor books.txt --out weights/modular.cb4
-./build/carbon_lang_cuda --weights weights/carbon_v4_lang_modular.cb4 --chat
+./build/carbon_sleep_daemon --init weights/carbon_v4_lang_modular.cb4 --anchor core_english.txt --vault ./cb4_vault
+# Drop new books/articles into ./cb4_vault/inbox/ and run:
+./build/carbon_sleep_daemon --run-once --vault ./cb4_vault --bin ./build/carbon_lang_cuda --spawn-chip
+./build/carbon_sleep_daemon --status --vault ./cb4_vault
+./build/carbon_sleep_daemon --rollback 0 --vault ./cb4_vault
 ```
 
 - **License:** `MITNC-1.0` — see [LICENSE](LICENSE).

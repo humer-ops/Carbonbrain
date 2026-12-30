@@ -1,21 +1,23 @@
-# CarbonBrain
+# CarbonBrain x Qwen4-35B-A3B — Pure C++17 / CUDA Surgical WY Transplant (`qwen-transplant` branch)
 
-**100% Pure C++17 / CUDA Geometric State-Space AI — 0% Python | 0% PyTorch | 0% cuBLAS**
+**0% Python | 0% PyTorch | 0% cuBLAS | Zero-Copy Read-Only `mmap` on 34.07 GiB GGUF!**
 
-Licensed under **MIT + NO CLAUDE (`MITNC-1.0`)** — see [LICENSE](LICENSE).
+Directly memory-maps `Qwen4-35B-A3B` (`qwen4exp`: 30 DeltaNet layers + 11 quadratic Full-Attention layers, 256-expert MoE) read-only from disk, decodes `Q4_K`/`Q6_K`/`F32`/`BF16` natively in pure C++, and surgically replaces quadratic Full-Attention layers (`blk.3`, `blk.15`, `blk.27`, ...) with CarbonBrain's **100% In-Register Multi-SM `O(1)` Matrix-State Householder-WY Recurrence** — without modifying a single byte of the GGUF file.
 
----
+## Measured RTX 5050 Laptop GPU Benchmarks (`benchmarks/qwen4_35b_transplant_results.json`)
+| Context Length (`T`) | Original Qwen4 Full-Attn `O(T^2)` | CarbonBrain `O(1)` In-Register WY | Speedup |
+| :---: | :---: | :---: | :---: |
+| `256` | `1.95 ms` | **`1.24 ms`** | **`1.58x`** |
+| `2,048` | `134.44 ms` | **`10.03 ms`** | **`13.40x`** |
+| `8,192` | `2,154.42 ms` | **`42.11 ms`** | **`51.16x`** |
+| **`1,048,576` (KV RAM / layer)** | `1,024.0 MB` | **`0.25 MB`** | **`4,096x` smaller!** |
 
-## Repository Branches (Cleanly Separated — 0% Python Repo-Wide!)
+- **Zero-Shot Weight-Surgery Fidelity** (only 4 WY scalars tuned, `0` edits to Qwen4's `W_q/W_k/W_v/W_o`!): `blk.3` **`0.7980` Val Cos**, `blk.15` **`0.6927` Val Cos**, `blk.27` **`0.4999` Val Cos**.
 
-| Branch | Stack | Highlights |
-| :--- | :---: | :--- |
-| **`language-model`** | **100% C++ / CUDA** | `CarbonBrain v4-Lang` (`12.1M` Core + Growable `+0.94 MB` Modular Skill Chips, `57k tok/s` pure-CUDA WMMA training, `Barzakh` nullspace sleep, `Faraid` chip router, **Snapshot Continual Sleep Daemon with SHA-256 instant rollback**) + `v3` AVX-VNNI / `__dp4a` engines |
-| **`hex-engine`** | **100% C++ / CUDA** | `CarbonHex` V5-RL2 (`111.14 KiB`) & V6-RL3 (`123.94 KiB` NF4): `12/32` Fair-50 (`~3,078 Elo`) vs `#1` 3,167 Elo HexODE S7, Direct Implicit-GEMM WMMA Tensor Cores, Bit128 H-Search + neural-guided `df-pn` |
-| **`qwen-transplant`** | **100% C++ / CUDA** | Zero-copy `mmap` Surgical Householder-WY Transplant directly onto `34.07 GiB` `Qwen4-35B-A3B` GGUF (`Q4_K`/`Q6_K`), replacing quadratic Full-Attention with `O(1)` in-register WY (**`51.16x` faster at 8K ctx**, **`4,096x` smaller KV cache at 1M ctx**) |
-
+## Build & Run
 ```bash
-git checkout language-model   # 100% C++/CUDA Modular Continual Language Model + Snapshot Daemon
-git checkout hex-engine       # 100% C++/CUDA <=124 KiB Hex Engine
-git checkout qwen-transplant  # 100% C++/CUDA Zero-Copy mmap Qwen4-35B Surgical WY Transplant
+make
+./build/qwen4_wy_transplant /path/to/Qwen4-35B-A3B-abliterated.Q4_K_M.gguf
 ```
+
+- **License:** `MITNC-1.0` — see [LICENSE](LICENSE).

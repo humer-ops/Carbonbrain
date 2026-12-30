@@ -1,0 +1,17 @@
+{
+  "model": "Qwen4-35B-A3B-abliterated.Q4_K_M.gguf",
+  "engine": "100% Pure C++17/CUDA Zero-Copy mmap (0% Python, 0% PyTorch, 0% cuBLAS)",
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "gguf_modified": false,
+  "kv_mem_1m_ctx_mb": {"qwen4_full_attn": 1024.0, "carbon_wy_fp16": 0.25, "compression_x": 4096.0},
+  "latency_ms": {
+    "T256":  {"qwen4": 1.9524, "carbon_wy": 1.23643, "speedup": 1.57907},
+    "T2048": {"qwen4": 134.44, "carbon_wy": 10.0305, "speedup": 13.4032},
+    "T8192": {"qwen4": 2154.42, "carbon_wy": 42.1121, "speedup": 51.1591}
+  },
+  "layers": [
+    {"layer": 3, "val_raw_cos": 0.701374, "val_tuned_cos": 0.798035, "val_rel_l2": 0.603091},
+    {"layer": 15, "val_raw_cos": 0.557849, "val_tuned_cos": 0.69273, "val_rel_l2": 0.723311},
+    {"layer": 27, "val_raw_cos": 0.393461, "val_tuned_cos": 0.499934, "val_rel_l2": 0.86623}
+  ]
+}

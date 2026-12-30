@@ -1,0 +1,66 @@
+{
+  "bin": "hex_arena/carbon_hex_v6_gtp",
+  "weights": "hex_arena/carbon_hex_v6_rl3_124kb.chex6",
+  "size_kib": 123.94,
+  "ms": 200.0,
+  "mcts_batch": 24,
+  "async": true,
+  "dyncpuct": true,
+  "main_fair50_s7_1t_200ms": {
+    "match": "MAIN EVENT fair50 (200 ms/mv): CarbonHex-V6-RL3 (async+dyncpuct, 123.9KB) vs FULL HexODE-S7 (124.4KB, 3167 Elo)",
+    "games": 32,
+    "carbon_wins": 12,
+    "carbon_black_wins": 7,
+    "carbon_white_wins": 5,
+    "win_pct": 37.5,
+    "wilson_95_ci": [
+      22.9,
+      54.7
+    ],
+    "delta_elo": -88.7,
+    "carbon_ms_per_mv": 115.02,
+    "hexode_ms_per_mv": 113.31,
+    "carbon_nps": 5877.7,
+    "hexode_nps": 0.1,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v6_dync_vs_s7_full_200ms.csv"
+  },
+  "unseen_s7_1t_200ms": {
+    "match": "Unseen Out-of-Book (200 ms/mv): CarbonHex-V6-RL3 (async+dyncpuct) vs FULL HexODE-S7 (CPU 1T)",
+    "games": 16,
+    "carbon_wins": 4,
+    "carbon_black_wins": 1,
+    "carbon_white_wins": 3,
+    "win_pct": 25.0,
+    "wilson_95_ci": [
+      10.2,
+      49.5
+    ],
+    "delta_elo": -190.8,
+    "carbon_ms_per_mv": 134.04,
+    "hexode_ms_per_mv": 130.61,
+    "carbon_nps": 5914.5,
+    "hexode_nps": 0.1,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v6_dync_vs_s7_unseen_200ms.csv"
+  },
+  "bonus_fair50_s8_1t_200ms": {
+    "match": "BONUS fair50 (200 ms/mv): CarbonHex-V6-RL3 (async+dyncpuct, 123.9KB) vs FULL HexODE-S8 SpinorFlow (3026 Elo)",
+    "games": 16,
+    "carbon_wins": 6,
+    "carbon_black_wins": 4,
+    "carbon_white_wins": 2,
+    "win_pct": 37.5,
+    "wilson_95_ci": [
+      18.5,
+      61.4
+    ],
+    "delta_elo": -88.7,
+    "carbon_ms_per_mv": 123.95,
+    "hexode_ms_per_mv": 124.45,
+    "carbon_nps": 5890.4,
+    "hexode_nps": 0.1,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v6_dync_vs_s8_full_200ms.csv"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "vs_hexode_s8_spinorflow_full_200ms": {
+    "match": "fair50 (200 ms/mv): CarbonHex-V5-RL2-111KB (RTX5050) vs FULL HexODE-S8-SpinorFlow-124KB (CPU 1T, 3026 Elo)",
+    "games": 16,
+    "carbon_wins": 11,
+    "carbon_black_wins": 7,
+    "carbon_white_wins": 4,
+    "win_pct": 68.75,
+    "wilson_95_ci": [
+      44.4,
+      85.8
+    ],
+    "delta_elo": 137.0,
+    "carbon_ms_per_mv": 95.56,
+    "hexode_ms_per_mv": 119.73,
+    "carbon_nps": 6789.6,
+    "hexode_nps": 0.1,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v5_vs_hexode_s8_full_200ms.csv"
+  },
+  "vs_hexode_s7_champ_pure_mcts_200ms": {
+    "match": "fair50 (200 ms/mv): CarbonHex-V5-RL2-111KB (RTX5050) vs HexODE-S7-Champion-124KB (CPU 1T MCTS, no H-Search/df-pn)",
+    "games": 16,
+    "carbon_wins": 9,
+    "carbon_black_wins": 5,
+    "carbon_white_wins": 4,
+    "win_pct": 56.25,
+    "wilson_95_ci": [
+      33.2,
+      76.9
+    ],
+    "delta_elo": 43.7,
+    "carbon_ms_per_mv": 86.07,
+    "hexode_ms_per_mv": 194.39,
+    "carbon_nps": 6399.2,
+    "hexode_nps": 1.9,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v5_vs_hexode_s7_mcts_200ms.csv"
+  }
+}

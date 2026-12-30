@@ -1,0 +1,59 @@
+{
+  "vs_hexode_1sim_raw": {
+    "match": "fair50 (16g): CarbonHex-V2-RL2 (109KB PureCUDA 200ms) vs HexODE-124KB (1-sim raw net)",
+    "games": 16,
+    "carbon_wins": 7,
+    "carbon_black_wins": 4,
+    "carbon_white_wins": 3,
+    "win_pct": 43.75,
+    "wilson_95_ci": [
+      23.1,
+      66.8
+    ],
+    "delta_elo": -43.7,
+    "carbon_ms_per_mv": 187.82,
+    "hexode_ms_per_mv": 4.69,
+    "carbon_nps": 14519.1,
+    "hexode_nps": 1.8,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v2_vs_hexode_1sim.csv"
+  },
+  "vs_hexode_mcts_200ms": {
+    "match": "fair50 (16g): CarbonHex-V2-RL2 (109KB PureCUDA 200ms) vs HexODE-124KB (CPU 1T MCTS 200ms, no H-Search)",
+    "games": 16,
+    "carbon_wins": 1,
+    "carbon_black_wins": 0,
+    "carbon_white_wins": 1,
+    "win_pct": 6.25,
+    "wilson_95_ci": [
+      1.1,
+      28.3
+    ],
+    "delta_elo": -470.4,
+    "carbon_ms_per_mv": 185.76,
+    "hexode_ms_per_mv": 182.6,
+    "carbon_nps": 16687.5,
+    "hexode_nps": 0.0,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v2_vs_hexode_mcts_200ms.csv"
+  },
+  "vs_hexode_full_3167elo_200ms": {
+    "match": "fair50 MAIN EVENT (20g): CarbonHex-V2-RL2 (109KB PureCUDA 200ms) vs FULL HexODE-124KB (3167 Elo CPU 1T)",
+    "games": 20,
+    "carbon_wins": 1,
+    "carbon_black_wins": 1,
+    "carbon_white_wins": 0,
+    "win_pct": 5.0,
+    "wilson_95_ci": [
+      0.9,
+      23.6
+    ],
+    "delta_elo": -511.5,
+    "carbon_ms_per_mv": 184.64,
+    "hexode_ms_per_mv": 119.57,
+    "carbon_nps": 15448.7,
+    "hexode_nps": 0.0,
+    "cirno_verifier_pass": true,
+    "csv": "hex_arena/v2_vs_hexode_full_200ms.csv"
+  }
+}

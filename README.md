@@ -1,6 +1,6 @@
 # CarbonBrain
 
-**Geometric State-Space AI — Pure C++17 / CUDA, Zero-PyTorch Bare-Metal Engines & Surgical Weight Transplants**
+**100% Pure C++17 / CUDA Geometric State-Space AI — Zero PyTorch, Zero cuBLAS, Zero External Tokenizers**
 
 Licensed under **MIT + NO CLAUDE (`MITNC-1.0`)** — see [LICENSE](LICENSE).
 
@@ -8,22 +8,14 @@ Licensed under **MIT + NO CLAUDE (`MITNC-1.0`)** — see [LICENSE](LICENSE).
 
 ## Repository Branches (Cleanly Separated)
 
-Each track lives on its own self-contained branch so code, weights, and benchmarks never mix:
+| Branch | Stack | What's Inside |
+| :--- | :---: | :--- |
+| **`language-model`** | **100% C++ / CUDA (`0%` Python)** | **`CarbonBrain v4-Lang` (`12.1M` Core + Grow-On-Demand `0.94 MB` Modular Skill Chips)**: in-register Causal Householder-WY, WMMA Tensor-Core trainer (`54k+ tok/s`), `Barzakh` nullspace sleep, `Faraid` chip router, Promotion Gate, O(1)-VRAM bare-metal chat + `v3` AVX-VNNI / `__dp4a` engines |
+| **`hex-engine`** | **100% C++ / CUDA (`0%` Python)** | **`CarbonHex` V5-RL2 (`111.14 KiB`) & V6-RL3 (`123.94 KiB` NF4)**: `12/32` Fair-50 (`~3,078 Elo`) vs `#1` 3,167 Elo HexODE S7, Direct Implicit-GEMM WMMA Tensor Cores, Bit128 H-Search + neural-guided `df-pn` |
+| **`qwen-transplant`** | Triton / GGUF | Surgical Householder-WY layer transplant harness for open-weight GGUF LLMs |
 
-| Branch | Purpose | Highlights |
-| :--- | :--- | :--- |
-| **`language-model`** | General-Purpose `CarbonBrain` v3/v4 Core | O(3)/Möbius + Householder-WY language/ever-learning engine, `carbon_v3.cpp` / `carbon_v3_cuda.cu`, Barzakh continual learning, RSI loop, Othello/Chess arena, `.carbon` weights |
-| **`hex-engine`** | `CarbonHex` V5 / V6-RL3 (100% Pure C++/CUDA) | **0% Python / 0% PyTorch / 0% cuBLAS**; `123.94 KiB` NF4 V6-RL3 (`12/32` Fair-50 vs 3,167 Elo HexODE S7, `+760` Elo over MoHex 2.0); `111.14 KiB` V5-RL2 (`11/16` vs HexODE S8); Direct Implicit-GEMM WMMA Tensor Cores + Bit128 H-Search/`df-pn` |
-| **`qwen-transplant`** | Surgical Householder-WY LLM Transplants | Direct GGUF engine + Triton kernels for transplanting CarbonBrain Householder-WY geometric layers onto open-weight LLMs (Qwen3-8B POC + Qwen4-35B-A3B workspace) |
-
-### Quick Checkout
 ```bash
-# General-purpose language & continual-learning core
-git checkout language-model
-
-# Standalone 0%-Python bare-metal CUDA Hex engine (<= 124 KiB NF4)
-git checkout hex-engine
-
-# Surgical Householder-WY open-LLM layer transplant
-git checkout qwen-transplant
+git checkout language-model   # 100% C++/CUDA Modular Continual Language Model
+git checkout hex-engine       # 100% C++/CUDA <=124 KiB Hex Engine
+git checkout qwen-transplant  # Surgical WY Open-LLM Transplant
 ```

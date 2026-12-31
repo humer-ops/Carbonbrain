@@ -1,6 +1,9 @@
-NVCC ?= nvcc
-ARCH ?= compute_89
-NVFLAGS := -O3 -std=c++17 -arch=$(ARCH) -code=$(ARCH) -Xcompiler -Wall,-Wextra,-O3
+NVCC ?= /usr/local/cuda-13.2/bin/nvcc
+ifeq ($(wildcard $(NVCC)),)
+NVCC := nvcc
+endif
+ARCH ?= sm_120a
+NVFLAGS := -O3 -std=c++17 -arch=$(ARCH) -Xcompiler -Wall,-Wextra,-O3
 
 all: build/carbon_hex_v6_gtp build/carbon_hex_v5_gtp
 

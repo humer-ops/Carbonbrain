@@ -195,6 +195,12 @@ __global__ void k_add_inplace(float* __restrict__ dst, const float* __restrict__
 // =============================================================================
 // 2. Full Pure-CUDA Forward + Exact Backward + Optimizer Engine
 // =============================================================================
+__global__ void k_midpoint_blend(const float* __restrict__ x_last, const float* __restrict__ x_prev,
+                                 float* __restrict__ out, float alpha, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = (1.0f - alpha) * x_last[i] + alpha * x_prev[i];
+}
+
 struct CarbonHexV2 {
     ModelLayout L;
     int max_B = 256;
@@ -246,6 +252,7 @@ struct CarbonHexV2 {
     half *d_wt_wyin[N_STAGES] = {}, *d_wt_wyout[N_STAGES] = {};
     half *d_wt_pol1 = nullptr;
     bool tc_weights_ready = false;
+    float midpoint_alpha = 0.0f;
     struct GraphSlot { int B = 0, R = 0; cudaGraphExec_t exec = nullptr; };
     GraphSlot graphs[8];
     int n_graphs = 0;
@@ -497,7 +504,12 @@ struct CarbonHexV2 {
                 W + st.logit_eta, W + st.huber_g, W + st.logit_dt, d_x[k + 1], B, N, D_MOD);
         }
 
-        k_rmsnorm_fwd<<<(BN + 255) / 256, 256, 0, stream>>>(d_x[N_BLK], W + L.out_ng, d_z, d_out_rstd, BN, D_MOD, 0);
+        const float* x_fin = d_x[N_BLK];
+        if (midpoint_alpha > 0.0f) {
+            k_midpoint_blend<<<(BN * D_MOD + 255) / 256, 256, 0, stream>>>(d_x[N_BLK], d_x[N_BLK - 1], d_anchor_s1, midpoint_alpha, BN * D_MOD);
+            x_fin = d_anchor_s1;
+        }
+        k_rmsnorm_fwd<<<(BN + 255) / 256, 256, 0, stream>>>(x_fin, W + L.out_ng, d_z, d_out_rstd, BN, D_MOD, 0);
         k_hex_im2col<<<(BN * 7 * D_MOD + 255) / 256, 256, 0, stream>>>(d_z, d_pol_col, B, D_MOD, R);
         chex5_tc::k_gemm_wmma_k16<<<grd_conv, 128, 0, stream>>>(nullptr, d_pol_col, d_wt_pol1, W + L.pol1_b, d_pol1_pre, BN, POL_HID, D_MOD * 7, 64);
         k_silu_fwd<<<(BN * POL_HID + 255) / 256, 256, 0, stream>>>(d_pol1_pre, d_pol1_act, BN * POL_HID);
@@ -585,7 +597,12 @@ struct CarbonHexV2 {
         }
 
         // 4. Final RMSNorm + Policy Head + Masked Policy Probs + 6-Way Policy+Val-Attention 2-Layer Value Head!
-        k_rmsnorm_fwd<<<(BN + 255) / 256, 256, 0, stream>>>(d_x[N_BLK], W + L.out_ng, d_z, d_out_rstd, BN, D_MOD, 0);
+        const float* x_fin = d_x[N_BLK];
+        if (midpoint_alpha > 0.0f) {
+            k_midpoint_blend<<<(BN * D_MOD + 255) / 256, 256, 0, stream>>>(d_x[N_BLK], d_x[N_BLK - 1], d_anchor_s1, midpoint_alpha, BN * D_MOD);
+            x_fin = d_anchor_s1;
+        }
+        k_rmsnorm_fwd<<<(BN + 255) / 256, 256, 0, stream>>>(x_fin, W + L.out_ng, d_z, d_out_rstd, BN, D_MOD, 0);
 
         k_hex_im2col<<<(BN * 7 * D_MOD + 255) / 256, 256, 0, stream>>>(d_z, d_pol_col, B, D_MOD, R);
         gpu_linear_fwd(d_pol_col, W + L.pol1_w, W + L.pol1_b, d_pol1_pre, BN, POL_HID, D_MOD * 7, stream);
@@ -1897,13 +1914,14 @@ static int parse_sq(const std::string& t) { return (std::stoi(t.substr(1)) - 1) 
 static std::string fmt_sq(int sq) { return std::string(1, char('a' + (sq % 11))) + std::to_string(sq / 11 + 1); }
 
 int main(int argc, char** argv) {
-    bool do_grad = false, do_train = false, do_train_soft = false, do_rl = false, use_dyncpuct = false, use_sync_mcts = false;
+    bool do_grad = false, do_train = false, do_train_soft = false, do_rl = false, surgical_rl = false, use_dyncpuct = false, use_sync_mcts = false;
     int epochs = 14, batch_sz = 128, rl_games = 800, rl_sims = 128, rl_epochs = 4, bench_n = 0, sims_limit = 0, mcts_batch = 32;
     uint32_t rl_seed = 2026;
     double lr_max = 2.0e-3, rl_lr = 3.0e-4, ms_budget = 200.0;
+    float midpoint_alpha = 0.0f, soup_alpha = 0.50f;
     std::string train_bin = "/tmp/carbon_hex_data/hex11_master_train.bin";
     std::string soft_bin  = "/tmp/carbon_hex_data/hex11_soft_400k.bin";
-    std::string hexode_data = "data/hexode";
+    std::string hexode_data = "./data";
     std::string ckpt_path = "/tmp/carbon_hex_data/carbon_hex_v6_base_124kb.chex6";
     std::string out_path  = "/tmp/carbon_hex_data/carbon_hex_v6_base_124kb.chex6";
     std::string eval_s6dt;
@@ -1916,6 +1934,9 @@ int main(int argc, char** argv) {
         else if (a == "--train-soft") do_train_soft = true;
         else if (a == "--soft-bin" && i + 1 < argc) soft_bin = argv[++i];
         else if (a == "--selfplay-rl") do_rl = true;
+        else if (a == "--surgical-rl") { do_rl = true; surgical_rl = true; }
+        else if (a == "--midpoint" && i + 1 < argc) midpoint_alpha = std::stof(argv[++i]);
+        else if (a == "--soup" && i + 1 < argc) soup_alpha = std::stof(argv[++i]);
         else if (a == "--epochs" && i + 1 < argc) epochs = std::stoi(argv[++i]);
         else if (a == "--batch" && i + 1 < argc) batch_sz = std::stoi(argv[++i]);
         else if (a == "--lr" && i + 1 < argc) lr_max = std::stod(argv[++i]);
@@ -1940,6 +1961,7 @@ int main(int argc, char** argv) {
 
     CarbonHexV2 net;
     net.init(std::max(batch_sz, 128), 42);
+    net.midpoint_alpha = midpoint_alpha;
 
     if (do_train || do_train_soft || do_rl) {
         S6EvalSet v5, w3, h9;
@@ -2089,6 +2111,13 @@ int main(int argc, char** argv) {
             net.tc_weights_ready = false;
             auto blk = build_eval_blocklist(v5, w3);
             auto sp_rows = generate_selfplay_gpu(net, net.d_w, rl_games, rl_sims, blk, rl_seed);
+            std::vector<float> h_w_champ(net.L.total_params);
+            CUDA_CHECK(cudaMemcpy(h_w_champ.data(), net.d_w_ema, (size_t)net.L.total_params * 4, cudaMemcpyDeviceToHost));
+            std::vector<uint8_t> old_file_bytes;
+            if (surgical_rl) {
+                std::ifstream rf(ckpt_path, std::ios::binary);
+                old_file_bytes.assign(std::istreambuf_iterator<char>(rf), {});
+            }
             if (!sp_rows.empty()) {
                 // Reset AdamW moments cleanly for low-LR anchored RL quench
                 CUDA_CHECK(cudaMemcpy(net.d_w, net.d_w_ema, (size_t)net.L.total_params * 4, cudaMemcpyDeviceToDevice));
@@ -2159,7 +2188,7 @@ int main(int argc, char** argv) {
                         net.forward(batch_sz, 11, net.d_w, use_qat);
                         net.backward(batch_sz, 11, use_soft_loss, use_qat, (sds.ns > 0) ? 3.20f : 1.40f, use_soft_loss ? 0.0f : 0.02f);
                         float cur_lr = (float)wsd_lr(gstep++, tot_steps, rl_lr, 3e-5, 0.08, 0.55);
-                        net.adamw_step(cur_lr, 1e-4f, 1.2f, 0.992f);
+                        net.adamw_step(cur_lr, surgical_rl ? 0.0f : 1e-4f, surgical_rl ? 0.8f : 1.2f, surgical_rl ? 0.996f : 0.992f);
                     }
                     double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - e0).count();
                     auto m5 = run_s6dt_eval(net, v5, net.d_w_ema, true);
@@ -2169,8 +2198,36 @@ int main(int argc, char** argv) {
                                 ep, rl_epochs, sec, m5.t1, m5.t3, m5.vs, m5.mae, m3.t1, m3.vs, m9.t1, m9.vs);
                     std::fflush(stdout);
                 }
+                if (surgical_rl && soup_alpha > 0.0f && soup_alpha < 1.0f) {
+                    std::vector<float> h_w_new(net.L.total_params);
+                    CUDA_CHECK(cudaMemcpy(h_w_new.data(), net.d_w_ema, (size_t)net.L.total_params * 4, cudaMemcpyDeviceToHost));
+                    for (int i = 0; i < net.L.total_params; ++i)
+                        h_w_new[i] = (1.0f - soup_alpha) * h_w_champ[i] + soup_alpha * h_w_new[i];
+                    CUDA_CHECK(cudaMemcpy(net.d_w_ema, h_w_new.data(), (size_t)net.L.total_params * 4, cudaMemcpyHostToDevice));
+                    auto m5s = run_s6dt_eval(net, v5, net.d_w_ema, true);
+                    auto m3s = run_s6dt_eval(net, w3, net.d_w_ema, true);
+                    auto m9s = run_s6dt_eval(net, h9, net.d_w_ema, true);
+                    std::printf("Surgical Soup (a=%.2f, wd=0) | NF4 v5 T1=%5.2f%% T3=%5.2f%% VS=%5.2f%% MAE=%.3f | w3b T1=%5.2f%% VS=%5.2f%% | hex9 T1=%5.2f%% VS=%5.2f%%\n",
+                                soup_alpha, m5s.t1, m5s.t3, m5s.vs, m5s.mae, m3s.t1, m3s.vs, m9s.t1, m9s.vs);
+                }
                 std::string rl_path = (!out_path.empty() && out_path != ckpt_path) ? out_path : (ckpt_path + ".rl");
                 net.save_chex2(rl_path, net.d_w_ema);
+                if (surgical_rl && !old_file_bytes.empty()) {
+                    std::ifstream nf(rl_path, std::ios::binary);
+                    std::vector<uint8_t> new_file_bytes((std::istreambuf_iterator<char>(nf)), {});
+                    int diff_bytes = 0, diff_nibbles = 0;
+                    size_t mn = std::min(old_file_bytes.size(), new_file_bytes.size());
+                    for (size_t i = 64; i < mn; ++i) {
+                        uint8_t x = old_file_bytes[i] ^ new_file_bytes[i];
+                        if (x) {
+                            diff_bytes++;
+                            if (x & 0x0F) diff_nibbles++;
+                            if (x & 0xF0) diff_nibbles++;
+                        }
+                    }
+                    std::printf("Surgical NF4 Audit: %d changed bytes / %d changed nibbles out of %zu bytes (%.2f%%)\n",
+                                diff_bytes, diff_nibbles, mn - 64, 100.0 * diff_bytes / std::max<size_t>(1, mn - 64));
+                }
                 std::printf("Saved Pure-CUDA RL Candidate -> %s (%.2f KiB)\n",
                             rl_path.c_str(), net.L.packed_nf4_bytes() / 1024.0);
             }

@@ -1,0 +1,19 @@
+{
+  "match": "MAIN EVENT fair50 (200 ms/mv): CarbonHex-V6-RL4-Surgical (sm_120a, midpoint=0.20, dyncpuct) vs FULL #1 HexODE-S7",
+  "games": 32,
+  "carbon_wins": 11,
+  "carbon_black_wins": 8,
+  "carbon_white_wins": 3,
+  "win_pct": 34.38,
+  "wilson_95_ci": [
+    20.4,
+    51.7
+  ],
+  "delta_elo": -112.3,
+  "carbon_ms_per_mv": 125.41,
+  "hexode_ms_per_mv": 127.68,
+  "carbon_nps": 7176.6,
+  "hexode_nps": 0.1,
+  "cirno_verifier_pass": true,
+  "csv": "/home/pcadmin/AI Architect learning/carbon_product/hex_arena/v6_rl4_surgical_vs_hexode_s7_200ms.csv"
+}

@@ -10,10 +10,11 @@
 //   - Built-in --verify-rules, --grad-check, --selfplay-rl, --eval, and --play CLI!
 //
 // Compile (CUDA 13.2 Blackwell sm_120a):
-//   /usr/local/cuda-13.2/bin/nvcc -O3 -std=c++17 -arch=sm_120a -Xcompiler -Wall,-Wextra,-O3 weights/carbon_umbra_cuda.cu -o weights/carbon_umbra_cuda
+//   /usr/local/cuda-13.2/bin/nvcc -O3 -std=c++17 -arch=sm_120a -Xcompiler -Wall,-Wextra,-O3 carbon_product/umbra/carbon_umbra_cuda.cu -o carbon_product/umbra/carbon_umbra_cuda
 // =============================================================================
 #include "carbon_umbra_rules.h"
 #include "carbon_umbra_kernels.cuh"
+#include "carbon_umbra_solver.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -604,11 +605,24 @@ struct MctsNode {
 struct UmbraMCTS {
     std::vector<MctsNode> pool;
     float cpuct = 1.45f;
+    umbra_solver::UmbraEndgameSolver endgame;
+    int endgame_hits = 0;
 
     int search(const UmbraState& root_st, CarbonUmbraNet* net, int sims,
                float temp, bool add_noise, std::mt19937& rng,
-               std::vector<float>* out_pi = nullptr)
+               std::vector<float>* out_pi = nullptr,
+               bool use_endgame_solver = true)
     {
+        // Step 14 Exact Endgame Alpha-Beta + Zobrist TT Solver!
+        // In competitive play (temp <= 1e-3), check for a proven forced win first.
+        if (use_endgame_solver && temp <= 1e-3f && !add_noise && net != nullptr) {
+            int forced = endgame.try_prove_win(root_st, 16, 60000);
+            if (forced >= 0 && root_st.is_legal(forced)) {
+                endgame_hits++;
+                if (out_pi) { out_pi->assign(CELLS, 0.0f); (*out_pi)[forced] = 1.0f; }
+                return forced;
+            }
+        }
         pool.clear();
         pool.reserve(sims * 24 + 64);
         pool.push_back(MctsNode{});
@@ -779,10 +793,11 @@ struct Sample {
 };
 
 static int play_match(CarbonUmbraNet* netA, int simsA, CarbonUmbraNet* netB, int simsB,
-                      bool B_is_heur, int n_games, WinMode mode, uint32_t seed)
+                      bool B_is_heur, int n_games, WinMode mode, uint32_t seed,
+                      bool A_use_solver = true, bool B_use_solver = false, int* A_solver_hits = nullptr)
 {
     std::mt19937 rng(seed);
-    UmbraMCTS mcts;
+    UmbraMCTS mctsA, mctsB;
     int winsA = 0;
     for (int g = 0; g < n_games; ++g) {
         UmbraState st;
@@ -797,18 +812,129 @@ static int play_match(CarbonUmbraNet* netA, int simsA, CarbonUmbraNet* netB, int
         while (!st.is_terminal() && st.ply < 130) {
             int mv = PASS_MOVE;
             if (st.side == sideA) {
-                mv = mcts.search(st, netA, simsA, 0.0f, false, rng);
+                mv = mctsA.search(st, netA, simsA, 0.0f, false, rng, nullptr, A_use_solver);
             } else if (B_is_heur) {
                 mv = heuristic_move(st, rng, true);
             } else {
-                mv = mcts.search(st, netB, simsB, 0.0f, false, rng);
+                mv = mctsB.search(st, netB, simsB, 0.0f, false, rng, nullptr, B_use_solver);
             }
             st.play(mv);
         }
         int w = st.winner();
         if (w == sideA) winsA++;
     }
+    if (A_solver_hits) *A_solver_hits = mctsA.endgame_hits;
     return winsA;
+}
+
+// Step 15 Pure-C++/CUDA Peel-to-PRNG & Marchenko-Pastur SVD Audit on CarbonUmbra Weights!
+static void run_umbra_peel_audit(CarbonUmbraNet& net, WinMode mode) {
+    std::printf("====================================================================================================\n");
+    std::printf("CarbonUmbra V1 — Step 15 Peel-to-PRNG & Marchenko-Pastur Spectral Audit (Pure C++17 / CUDA)\n");
+    std::printf("====================================================================================================\n");
+
+    // Generate 64 diverse real midgame positions as fixed policy/value probe set
+    std::mt19937 rng(1515);
+    std::vector<float> probe_in(64 * IN_PLANES * CELLS);
+    for (int b = 0; b < 64; ++b) {
+        UmbraState st; st.mode = mode;
+        int plies = 4 + (int)(rng() % 18);
+        for (int p = 0; p < plies && !st.is_terminal(); ++p) {
+            int ms[CELLS]; int nm = st.get_legal_moves(ms);
+            if (nm == 0) break;
+            st.play(ms[rng() % nm]);
+        }
+        st.extract_planes(&probe_in[b * IN_PLANES * CELLS]);
+    }
+
+    std::vector<float> base_w(net.L.total);
+    UM_CHECK(cudaMemcpy(base_w.data(), net.d_w, net.L.total * sizeof(float), cudaMemcpyDeviceToHost));
+    std::vector<float> base_pol, base_val;
+    net.eval_batch(probe_in, 64, base_pol, base_val);
+
+    // Precompute softmax base policy
+    std::vector<float> base_prob(64 * CELLS);
+    for (int b = 0; b < 64; ++b) {
+        float mx = -1e30f;
+        for (int c = 0; c < CELLS; ++c) mx = std::max(mx, base_pol[b * CELLS + c]);
+        float s = 0.0f;
+        for (int c = 0; c < CELLS; ++c) { base_prob[b * CELLS + c] = std::exp(base_pol[b * CELLS + c] - mx); s += base_prob[b * CELLS + c]; }
+        for (int c = 0; c < CELLS; ++c) base_prob[b * CELLS + c] /= (s + 1e-12f);
+    }
+
+    struct MatSpec { std::string name; int off, R, C; };
+    std::vector<MatSpec> mats;
+    mats.push_back({"stem.w", net.L.stem_w, D, IN_PLANES * 9});
+    for (int l = 0; l < N_CLIFF_BLOCKS; ++l) {
+        std::string p = "C" + std::to_string(l) + ".";
+        mats.push_back({p + "geow", net.L.cb[l].geo_w, D, 4 * D});
+        mats.push_back({p + "ghw",  net.L.cb[l].gh_w,  D, D});
+        mats.push_back({p + "ggw",  net.L.cb[l].gg_w,  D, D});
+    }
+    mats.push_back({"A.qkvw", net.L.aqkv_w, 3 * D, D});
+    mats.push_back({"A.ow",   net.L.ao_w,   D, D});
+    mats.push_back({"P.w1",   net.L.p1_w,   POL_HID, D});
+    mats.push_back({"V.w1",   net.L.v1_w,   D, D});
+
+    std::printf("  %-10s | %9s | %5s | %5s | %5s | %7s | %8s | %8s | %s\n",
+                "Matrix", "Shape", "s1/MP", "r_eff", "r_95%", "Skew%", "dKL_PRNG", "dVal_MSE", "Peel Verdict");
+    std::printf("  -----------+-----------+-------+-------+-------+---------+----------+----------+---------------------\n");
+
+    int peelable = 0;
+    size_t peel_params = 0, svd_savable = 0;
+    for (const auto& ms : mats) {
+        int sz = ms.R * ms.C;
+        auto sp = umbra_solver::analyze_matrix_spectrum(&base_w[ms.off], ms.R, ms.C);
+
+        // Causal PRNG replacement test: replace matrix with Gaussian PRNG of identical Frobenius norm!
+        std::vector<float> test_w = base_w;
+        std::mt19937 prng(9001 + ms.off);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        double gn2 = 0.0;
+        for (int i = 0; i < sz; ++i) { float v = nd(prng); test_w[ms.off + i] = v; gn2 += (double)v * v; }
+        float sc = (float)(sp.frob / std::sqrt(std::max(1e-18, gn2)));
+        for (int i = 0; i < sz; ++i) test_w[ms.off + i] *= sc;
+
+        UM_CHECK(cudaMemcpy(net.d_w, test_w.data(), net.L.total * sizeof(float), cudaMemcpyHostToDevice));
+        std::vector<float> tpol, tval;
+        net.eval_batch(probe_in, 64, tpol, tval);
+
+        double kl_sum = 0.0, vmse = 0.0;
+        for (int b = 0; b < 64; ++b) {
+            float mx = -1e30f;
+            for (int c = 0; c < CELLS; ++c) mx = std::max(mx, tpol[b * CELLS + c]);
+            float s = 0.0f;
+            for (int c = 0; c < CELLS; ++c) s += std::exp(tpol[b * CELLS + c] - mx);
+            float log_s = mx + std::log(s + 1e-12f);
+            for (int c = 0; c < CELLS; ++c) {
+                float p = base_prob[b * CELLS + c];
+                if (p > 1e-8f) {
+                    float log_q = tpol[b * CELLS + c] - log_s;
+                    kl_sum += p * (std::log(p) - log_q);
+                }
+            }
+            double dv = tval[b] - base_val[b];
+            vmse += dv * dv;
+        }
+        double dkl = kl_sum / 64.0;
+        double dv_mse = vmse / 64.0;
+        bool is_peel = (dkl < 0.025 && dv_mse < 0.015);
+        int svd_params = sp.rank_95 * (ms.R + ms.C);
+        if (is_peel) { peelable++; peel_params += sz; }
+        else if (svd_params < sz) svd_savable += (sz - svd_params);
+
+        const char* verdict = is_peel ? "PEELABLE (0-byte PRNG)"
+                            : (svd_params < (int)(0.85 * sz) ? "LOW-RANK SVD COMPACT" : "CORE STRUCTURE");
+        std::printf("  %-10s | %4dx%-4d | %5.2f | %5.1f | %2d/%-2d | %6.1f%% | %8.4f | %8.4f | %s\n",
+                    ms.name.c_str(), ms.R, ms.C, sp.s1_over_mp, sp.r_eff, sp.rank_95, std::min(ms.R, ms.C),
+                    sp.skew_pct, dkl, dv_mse, verdict);
+    }
+    // Restore original weights cleanly!
+    UM_CHECK(cudaMemcpy(net.d_w, base_w.data(), net.L.total * sizeof(float), cudaMemcpyHostToDevice));
+    std::printf("  => Summary: %d/%zu matrices PRNG-peelable (%zu params = %.2f KiB NF4) | Rank-95%% SVD extra savings: %zu params (%.2f KiB NF4)\n",
+                peelable, mats.size(), peel_params, peel_params * 0.5625 / 1024.0,
+                svd_savable, svd_savable * 0.5625 / 1024.0);
+    std::printf("====================================================================================================\n");
 }
 
 static void print_board(const UmbraState& st) {
@@ -839,16 +965,20 @@ static void print_board(const UmbraState& st) {
 // 7. Main CLI Entry Point
 // =============================================================================
 int main(int argc, char** argv) {
-    bool do_verify = false, do_grad = false, do_rl = false, do_play = false, do_resume = false;
+    bool do_verify = false, do_verify_solver = false, do_peel = false, do_eval_solver = false;
+    bool do_grad = false, do_rl = false, do_play = false, do_resume = false;
     int rl_gens = 3, games_per_gen = 80, mcts_sims = 64, train_steps = 300;
     WinMode mode = WinMode::LAST_MOVE;
-    std::string save_path = "weights/carbon_umbra_v1.ubm1";
+    std::string save_path = "carbon_product/umbra/carbon_umbra_v1.ubm1";
     std::string save_nf4_path = "";
     std::string load_path = "";
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--verify-rules") do_verify = true;
+        else if (a == "--verify-solver") do_verify_solver = true;
+        else if (a == "--peel-audit") do_peel = true;
+        else if (a == "--eval-solver") do_eval_solver = true;
         else if (a == "--grad-check") do_grad = true;
         else if (a == "--selfplay-rl") do_rl = true;
         else if (a == "--resume") do_resume = true;
@@ -870,7 +1000,11 @@ int main(int argc, char** argv) {
 
     if (do_verify) {
         if (!verify_cirno_screenshot_rules()) return 1;
-        if (!do_grad && !do_rl && !do_play) return 0;
+        if (!do_verify_solver && !do_peel && !do_eval_solver && !do_grad && !do_rl && !do_play) return 0;
+    }
+    if (do_verify_solver) {
+        if (!umbra_solver::verify_step14_theorems()) return 1;
+        if (!do_peel && !do_eval_solver && !do_grad && !do_rl && !do_play) return 0;
     }
 
     CarbonUmbraNet net;
@@ -878,6 +1012,30 @@ int main(int argc, char** argv) {
     if (!load_path.empty()) {
         if (net.load(load_path)) std::printf("Loaded CarbonUmbra weights: %s\n", load_path.c_str());
         else std::fprintf(stderr, "WARN: could not load %s\n", load_path.c_str());
+    }
+
+    if (do_peel) {
+        run_umbra_peel_audit(net, mode);
+    }
+
+    if (do_eval_solver) {
+        std::printf("==========================================================================\n");
+        std::printf("CarbonUmbra V1 + Exact Endgame Solver Apples-to-Apples Gauntlet (60 Games Each)\n");
+        std::printf("==========================================================================\n");
+        int hits_h = 0, hits_m = 0, hits_self = 0;
+        int w_base_m = play_match(&net, mcts_sims, nullptr, 64, false, 60, mode, 9501, false, false);
+        int w_solv_m = play_match(&net, mcts_sims, nullptr, 64, false, 60, mode, 9501, true,  false, &hits_m);
+        int w_solv_h = play_match(&net, mcts_sims, nullptr, 0,  true,  60, mode, 9001, true,  false, &hits_h);
+        int w_self   = play_match(&net, mcts_sims, &net,    mcts_sims, false, 60, mode, 9901, true, false, &hits_self);
+        std::printf("  Base V1 (%d sims, NO solver)   vs Heur-MCTS64  : %2d - %2d (%.1f%%)\n",
+                    mcts_sims, w_base_m, 60 - w_base_m, 100.0 * w_base_m / 60.0);
+        std::printf("  V1 + Endgame Solver (%d sims)  vs Heur-MCTS64  : %2d - %2d (%.1f%%) [%d exact endgame wins proven]\n",
+                    mcts_sims, w_solv_m, 60 - w_solv_m, 100.0 * w_solv_m / 60.0, hits_m);
+        std::printf("  V1 + Endgame Solver (%d sims)  vs 1-Ply Heur   : %2d - %2d (%.1f%%) [%d exact endgame wins proven]\n",
+                    mcts_sims, w_solv_h, 60 - w_solv_h, 100.0 * w_solv_h / 60.0, hits_h);
+        std::printf("  V1 + Endgame Solver (%d sims)  vs Base V1 (%d) : %2d - %2d (%.1f%%) [%d exact endgame wins proven]\n",
+                    mcts_sims, mcts_sims, w_self, 60 - w_self, 100.0 * w_self / 60.0, hits_self);
+        std::printf("==========================================================================\n");
     }
 
     if (do_grad) {

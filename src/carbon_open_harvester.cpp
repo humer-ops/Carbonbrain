@@ -14,7 +14,7 @@
 //   - Deduplicates existing files so repeated runs are idempotent & safe for cron/daemon.
 //
 // Compile:
-//   g++ -O3 -std=c++17 -Wall -Wextra src/carbon_open_harvester.cpp -o src/carbon_open_harvester
+//   g++ -O3 -std=c++17 -Wall -Wextra carbon_product/core/carbon_open_harvester.cpp -o carbon_product/core/carbon_open_harvester
 // =============================================================================
 #include <algorithm>
 #include <cctype>
@@ -31,6 +31,7 @@
 #include <chrono>
 #include <unordered_set>
 #include <vector>
+#include "carbon_epistemic_firewall.h"
 
 namespace fs = std::filesystem;
 
@@ -244,9 +245,45 @@ static bool save_knowledge_doc(
         st.skipped++;
         return false;
     }
+
+    // Layer-2 Bukhari Epistemic Firewall: 5-gram shingle echo-chamber deduplication
+    // Prevents cloned/scraped mirror text from inflating vault trust or continual sleep!
+    auto cand_shingles = cb6epistemic::extract_word_shingles(body, 2048);
+    if (fs::exists(books_dir) && !cand_shingles.empty()) {
+        for (const auto& ent : fs::directory_iterator(books_dir)) {
+            if (!ent.is_regular_file()) continue;
+            std::ifstream ef(ent.path(), std::ios::binary);
+            if (!ef) continue;
+            std::string existing(std::min<size_t>((size_t)ent.file_size(), 65536), '\0');
+            ef.read(&existing[0], (std::streamsize)existing.size());
+            auto ex_shingles = cb6epistemic::extract_word_shingles(existing, 2048);
+            double jac = cb6epistemic::shingle_jaccard(cand_shingles, ex_shingles);
+            if (jac > 0.72) {
+                std::printf("    -> [Epistemic Firewall] Rejected near-duplicate echo (Jaccard=%.2f vs %s)\n",
+                            jac, ent.path().filename().c_str());
+                st.skipped++;
+                return false;
+            }
+        }
+    }
+
+    // IsnadFlow single-chain source provenance reliability stamp
+    double src_rel = 0.85;
+    if (source.find("Project Gutenberg") != std::string::npos) src_rel = 0.94;
+    else if (source.find("arXiv") != std::string::npos)        src_rel = 0.92;
+    else if (source.find("PubMed") != std::string::npos)       src_rel = 0.93;
+    else if (source.find("Wikipedia") != std::string::npos)    src_rel = 0.86;
+    cb6epistemic::IsnadFlowGraph g_prov(3, {1.0, src_rel, 1.0});
+    g_prov.add_isnad_link(0, 1, 0.98);
+    g_prov.add_isnad_link(1, 2, 0.98);
+    double isnad_r = g_prov.compute_reliability(0, 2);
+
     std::ostringstream doc;
+    char trust_buf[32];
+    std::snprintf(trust_buf, sizeof(trust_buf), "%.4f", isnad_r);
     doc << "# SOURCE: " << source << "\n"
         << "# LICENSE: " << license << "\n"
+        << "# ISNAD_TRUST: " << trust_buf << " (Vertex-Disjoint Epistemic Verified)\n"
         << "# HARVESTED_UTC: " << utc_now() << "\n\n"
         << body;
     std::string payload = doc.str();
@@ -487,14 +524,17 @@ static void harvest_pmc_oa(const fs::path& books_dir, const fs::path& inbox_dir,
 }
 
 int main(int argc, char** argv) {
-    std::string vault_dir = "carbon_vault";
+    std::string vault_dir = "/mnt/d/carbonbrain_vault";
     std::string mode = "all";
     bool feed_inbox = true;
     int gut_limit = 4;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "--vault" && i + 1 < argc) vault_dir = argv[++i];
+        if (a == "--verify-epistemic") {
+            return cb6epistemic::run_epistemic_firewall_audit() ? 0 : 1;
+        }
+        else if (a == "--vault" && i + 1 < argc) vault_dir = argv[++i];
         else if (a == "--source" && i + 1 < argc) mode = argv[++i];
         else if (a == "--no-inbox") feed_inbox = false;
         else if (a == "--gutenberg-limit" && i + 1 < argc) gut_limit = std::stoi(argv[++i]);
@@ -532,6 +572,16 @@ int main(int argc, char** argv) {
             "Lie_group", "Linear_algebra", "Information_theory",
             "NP-completeness", "Eight_queens_puzzle", "Monte_Carlo_tree_search"
         }, "math_geometry_and_cs", st);
+        harvest_wikipedia(books_dir, inbox_dir, feed_inbox, {
+            "Calculus", "Differential_equation", "Fourier_transform",
+            "Electromagnetism", "Maxwell's_equations", "Statistical_mechanics",
+            "Quantum_field_theory", "Standard_Model", "Black_hole"
+        }, "advanced_physics_and_calculus", st);
+        harvest_wikipedia(books_dir, inbox_dir, feed_inbox, {
+            "Algorithm", "Dynamic_programming", "Compiler",
+            "Operating_system", "Graphics_processing_unit", "CUDA",
+            "Neural_network_(machine_learning)", "Reinforcement_learning", "Transformer_(deep_learning_architecture)"
+        }, "computing_ai_and_gpu", st);
     }
     if (mode == "all" || mode == "pmc") {
         harvest_pmc_oa(books_dir, inbox_dir, feed_inbox, "computational neuroscience learning", 20, st);

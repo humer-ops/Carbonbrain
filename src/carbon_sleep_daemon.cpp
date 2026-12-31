@@ -135,9 +135,11 @@ static std::string utc_now() {
     return buf;
 }
 
+static std::string g_ext = ".cb4";
+
 static std::string gen_filename(int gen) {
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "gen_%04d.cb4", gen);
+    std::snprintf(buf, sizeof(buf), "gen_%04d%s", gen, g_ext.c_str());
     return buf;
 }
 
@@ -246,9 +248,9 @@ static bool set_active_gen(const fs::path& vault, int gen) {
         std::fprintf(stderr, "Snapshot not found: %s\n", snap.c_str());
         return false;
     }
-    // Atomic update of active_gen.txt & current.cb4 (copy fallback for NTFS/drvfs!)
-    fs::path tmp_link = vault / "current.cb4.tmp";
-    fs::path cur_link = vault / "current.cb4";
+    // Atomic update of active_gen.txt & current.<ext> (copy fallback for NTFS/drvfs!)
+    fs::path tmp_link = vault / ("current" + g_ext + ".tmp");
+    fs::path cur_link = vault / ("current" + g_ext);
     std::error_code ec;
     fs::remove(tmp_link, ec);
     fs::create_symlink(fs::path("snapshots") / gen_filename(gen), tmp_link, ec);
@@ -271,7 +273,8 @@ static int next_gen_id(const fs::path& vault) {
     for (const auto& e : fs::directory_iterator(vault / "snapshots")) {
         std::string fn = e.path().filename().string();
         int id = -1;
-        if (std::sscanf(fn.c_str(), "gen_%d.cb4", &id) == 1) mx = std::max(mx, id);
+        std::string pat = "gen_%d" + g_ext;
+        if (std::sscanf(fn.c_str(), pat.c_str(), &id) == 1) mx = std::max(mx, id);
     }
     return mx + 1;
 }
@@ -328,18 +331,18 @@ static bool process_inbox_once(const fs::path& vault, const std::string& lang_bi
             std::printf("  [SIEVE REJECTED] File corrupted, non-text (%.1f%% printable), or too small (%zu B < 4096 B) -> Quarantined!\n",
                         pratio * 100.0, kept);
             fs::rename(item, quarantine / fname);
-            append_ledger(ledger, {read_active_gen(vault), utc_now(), fname, "none", "SIEVE_REJECTED", sha256_file(vault / "current.cb4")});
+            append_ledger(ledger, {read_active_gen(vault), utc_now(), fname, "none", "SIEVE_REJECTED", sha256_file(vault / ("current" + g_ext))});
             continue;
         }
 
         int new_gen = next_gen_id(vault);
-        fs::path cand_path = vault / "tmp_candidate.cb4";
+        fs::path cand_path = vault / ("tmp_candidate" + g_ext);
         std::error_code ec;
         fs::remove(cand_path, ec);
 
         std::ostringstream cmd;
         cmd << "\"" << lang_bin << "\""
-            << " --weights \"" << (vault / "current.cb4").string() << "\""
+            << " --weights \"" << (vault / ("current" + g_ext)).string() << "\""
             << " --sleep \"" << clean_path.string() << "\""
             << " --anchor \"" << anchor.string() << "\""
             << " --out \"" << cand_path.string() << "\""
@@ -347,8 +350,9 @@ static bool process_inbox_once(const fs::path& vault, const std::string& lang_bi
             << " --batch " << batch
             << " --seq " << seq
             << " --lr " << lr;
-        if (spawn_chip) cmd << " --spawn-chip \"" << chip_name << "\"";
-        else            cmd << " --core-sleep --barzakh 0.85";
+        if (g_ext == ".cb6") cmd << " --barzakh 0.70";
+        else if (spawn_chip) cmd << " --spawn-chip \"" << chip_name << "\"";
+        else                 cmd << " --core-sleep --barzakh 0.85";
 
         int rc = run_shell(cmd.str());
         if (rc == 0 && fs::exists(cand_path)) {
@@ -357,14 +361,14 @@ static bool process_inbox_once(const fs::path& vault, const std::string& lang_bi
             std::string h = sha256_file(snap_path);
             set_active_gen(vault, new_gen);
             fs::rename(item, archive / fname);
-            append_ledger(ledger, {new_gen, utc_now(), fname, spawn_chip ? chip_name : "barzakh_core", "PROMOTED", h});
+            append_ledger(ledger, {new_gen, utc_now(), fname, (g_ext == ".cb6" ? "cb6_barzakh" : (spawn_chip ? chip_name : "barzakh_core")), "PROMOTED", h});
             std::printf("  [SNAPSHOT SAVED] Immutable %s | SHA-256=%s... | Active -> gen_%04d\n",
                         snap_path.filename().c_str(), h.substr(0, 16).c_str(), new_gen);
         } else {
             fs::remove(cand_path, ec);
             fs::rename(item, quarantine / fname);
             int cur_g = read_active_gen(vault);
-            append_ledger(ledger, {cur_g, utc_now(), fname, spawn_chip ? chip_name : "barzakh_core", "GATE_REJECTED", sha256_file(vault / "current.cb4")});
+            append_ledger(ledger, {cur_g, utc_now(), fname, (g_ext == ".cb6" ? "cb6_barzakh" : (spawn_chip ? chip_name : "barzakh_core")), "GATE_REJECTED", sha256_file(vault / ("current" + g_ext))});
             std::printf("  [FIREWALL PROTECTED] Candidate rejected (rc=%d) -> Quarantined! Active stays gen_%04d.\n", rc, cur_g);
         }
     }
@@ -397,6 +401,7 @@ int main(int argc, char** argv) {
         else if (a == "--lr" && i + 1 < argc) lr = std::stod(argv[++i]);
         else if (a == "--core-sleep") spawn_chip = false;
         else if (a == "--spawn-chip") spawn_chip = true;
+        else if (a == "--cb6") { g_ext = ".cb6"; spawn_chip = false; }
     }
 
     fs::path vault(vault_dir);
@@ -418,7 +423,7 @@ int main(int argc, char** argv) {
         set_active_gen(vault, 0);
         fs::remove(vault / "vault_ledger.csv");
         append_ledger(vault / "vault_ledger.csv", {0, utc_now(), fs::path(init_base).filename().string(), "core_trunk", "INIT", h0});
-        std::printf("Initialized Snapshot Vault -> %s\n  gen_0000.cb4 | SHA-256=%s\n", vault.c_str(), h0.c_str());
+        std::printf("Initialized Snapshot Vault -> %s\n  %s | SHA-256=%s\n", vault.c_str(), gen_filename(0).c_str(), h0.c_str());
         return 0;
     }
 

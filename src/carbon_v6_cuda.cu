@@ -16,6 +16,10 @@
 //   /usr/local/cuda-13.2/bin/nvcc -O3 -std=c++17 -arch=sm_120a -Xcompiler -Wall,-Wextra,-O3 carbon_product/core/carbon_v6_cuda.cu -o carbon_product/core/carbon_v6_cuda
 // =============================================================================
 #include "carbon_v6_kernels.cuh"
+#include "carbon_flat_multipole_kv.cuh"
+#include "carbon_barzakh_svd.h"
+#include "carbon_faraid_sparsemax.cuh"
+#include "carbon_epistemic_firewall.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -34,7 +38,23 @@
 #include <unordered_set>
 #include <vector>
 
-static constexpr uint32_t CB6Q_MAGIC = 0x51364243u; // "CB6Q"
+#ifdef CB6_50M
+static constexpr uint32_t CB6Q_MAGIC = 0x35364243u; // "CB65" (CB6Q-50M: 48.1M params!)
+static constexpr int VOCAB       = 256;
+static constexpr int STRIDE      = 4;
+static constexpr int D_BYTE      = 64;
+static constexpr int P_DIM       = STRIDE * D_BYTE; // 256 = 4 x 64
+static constexpr int D_MOD       = 512;             // 8 x 64 (exact WMMA!)
+static constexpr int FFN_HID     = 1536;            // 24 x 64 (3x SwiGLU!)
+static constexpr int N_HEADS     = 16;              // 16 x 32 = 512
+static constexpr int N_LAYERS    = 14;              // 11 QSpin-WY + 3 Loxo-Rel Attn
+static constexpr int MAX_KV_CACHE = 2048;
+
+static inline bool is_attn_layer(int l) { return (l == 4 || l == 9 || l == 13); }
+static inline int  attn_slot_idx(int l) { return (l == 4) ? 0 : (l == 9 ? 1 : (l == 13 ? 2 : -1)); }
+static constexpr int N_ATTN_LAYERS = 3;
+#else
+static constexpr uint32_t CB6Q_MAGIC = 0x51364243u; // "CB6Q" (14.52M params)
 static constexpr int VOCAB       = 256;
 static constexpr int STRIDE      = 4;
 static constexpr int D_BYTE      = 64;
@@ -48,6 +68,7 @@ static constexpr int MAX_KV_CACHE = 2048;           // 2048 patches = 8,192 byte
 static inline bool is_attn_layer(int l) { return (l == 3 || l == 7); }
 static inline int  attn_slot_idx(int l) { return (l == 3) ? 0 : (l == 7 ? 1 : -1); }
 static constexpr int N_ATTN_LAYERS = 2;
+#endif
 
 struct TensorSpan {
     std::string name;
@@ -870,22 +891,64 @@ struct BookVault {
             if (!in) continue;
             std::string line, cur_title = fn, cur_body;
             auto flush_card = [&]() {
-                if (cur_body.size() < 40) return;
-                Card c;
-                c.source = fn; c.title = cur_title; c.text = cur_body;
-                auto toks = tokenize_multiview(cur_title + " " + cur_title + " " + cur_body);
-                std::unordered_set<std::string> seen;
-                for (const auto& tk : toks) { c.tf[tk] += 1.0f; seen.insert(tk); }
-                for (const auto& tk : seen) df[tk] += 1;
-                cards.push_back(std::move(c));
+                if (cur_body.size() < 40) { cur_body.clear(); return; }
+                // Chunk long cards into crisp <= 1100-byte canonical Asl passages (preserving exact title!)
+                size_t pos = 0;
+                int part = 0;
+                while (pos < cur_body.size()) {
+                    size_t take = std::min<size_t>(1100, cur_body.size() - pos);
+                    if (pos + take < cur_body.size()) {
+                        size_t dot = cur_body.rfind(". ", pos + take);
+                        if (dot != std::string::npos && dot > pos + 350) take = dot - pos + 1;
+                    }
+                    std::string chunk = cur_body.substr(pos, take);
+                    if (chunk.size() >= 60) {
+                        Card c;
+                        c.source = fn;
+                        c.title = (part == 0) ? cur_title : (cur_title + " (part " + std::to_string(part + 1) + ")");
+                        c.text = chunk;
+                        // Weight title strongly for exact topic recall
+                        auto toks = tokenize_multiview(cur_title + " " + cur_title + " " + cur_title + " " + chunk);
+                        std::unordered_set<std::string> seen;
+                        for (const auto& tk : toks) { c.tf[tk] += 1.0f; seen.insert(tk); }
+                        for (const auto& tk : seen) df[tk] += 1;
+                        cards.push_back(std::move(c));
+                        part++;
+                    }
+                    pos += take;
+                    while (pos < cur_body.size() && cur_body[pos] == ' ') pos++;
+                }
                 cur_body.clear();
             };
             while (std::getline(in, line)) {
-                if (!line.empty() && line[0] == '#') {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                if (line.empty()) continue;
+                if (line.rfind("# SOURCE:", 0) == 0 || line.rfind("# LICENSE:", 0) == 0 ||
+                    line.rfind("# HARVESTED_UTC:", 0) == 0 || line.rfind("====", 0) == 0 ||
+                    line.rfind("---", 0) == 0) {
+                    continue;
+                }
+                if (line[0] == '#') {
                     flush_card();
                     cur_title = line.substr(1);
+                    while (!cur_title.empty() && (cur_title[0] == ' ' || cur_title[0] == '#')) cur_title.erase(cur_title.begin());
+                } else if (line.rfind("ARTICLE:", 0) == 0) {
+                    flush_card();
+                    cur_title = line.substr(8);
                     while (!cur_title.empty() && cur_title[0] == ' ') cur_title.erase(cur_title.begin());
-                } else if (!line.empty()) {
+                } else if (line.rfind("Title:", 0) == 0) {
+                    flush_card();
+                    cur_title = line.substr(6);
+                    while (!cur_title.empty() && cur_title[0] == ' ') cur_title.erase(cur_title.begin());
+                } else if (line.size() > 6 && line.rfind("== ", 0) == 0 && line.find(" ==", 3) != std::string::npos) {
+                    // Wikipedia section heading: flush previous section under main article + section subtitle
+                    std::string sec = line.substr(3, line.find(" ==", 3) - 3);
+                    std::string base_t = cur_title;
+                    size_t bar = base_t.find(" — ");
+                    if (bar != std::string::npos) base_t = base_t.substr(0, bar);
+                    flush_card();
+                    cur_title = base_t + " — " + sec;
+                } else {
                     if (!cur_body.empty()) cur_body += " ";
                     cur_body += line;
                 }
@@ -1060,7 +1123,11 @@ void run_bench_decode(CarbonV6Engine& eng) {
     std::vector<float> ref_log(256 * VOCAB);
     CB4_CHECK(cudaMemcpy(ref_log.data(), eng.d_logits, 256 * VOCAB * sizeof(float), cudaMemcpyDeviceToHost));
 
+#ifdef CB6_50M
+    const char* names[3] = {"CB6Q_50M_FP32", "CB6Q_50M_FP16", "CB6Q_50M_INT8"};
+#else
     const char* names[3] = {"CB6Q_15M_FP32", "CB6Q_15M_FP16", "CB6Q_15M_INT8"};
+#endif
     for (int m = 0; m < 3; ++m) {
         eng.build_decode_bank(m);
         eng.decode_reset();
@@ -1166,21 +1233,129 @@ static void run_niah_eval(CarbonV6Engine& eng, const std::string& json_path, int
     std::printf("  NIAH Total: %d / %d (%.1f%%)\n", pass, total, total ? 100.0 * pass / total : 0.0);
 }
 
+static int run_primitives_benchmark() {
+    std::printf("====================================================================================================\n");
+    std::printf("CarbonBrain CB6Q — Pure C++17 / CUDA Verified Primitives Benchmark Suite (RTX 5050)\n");
+    std::printf("====================================================================================================\n");
+
+    // 1. Lesson-6 FlatMultipoleKVCache CUDA Scaling (4K -> 16K -> 32K KV tokens)
+    std::printf("\n[1/4] Lesson-6 FlatMultipoleKVCache CUDA (Certified L1 <= 0.10, Unread-KV Attention):\n");
+    bool pass_kv = true;
+    for (int N : {4096, 16384, 32768}) {
+        auto st = cb6kv::benchmark_flat_multipole_cuda(N, 64, 32, 64, 4.0f, 0.10f);
+        bool ok = (st.worst_cert_l1 <= 0.1005 && st.max_rel_l2_err < 0.10 && st.unread_kv_pct >= 80.0);
+        if (!ok) pass_kv = false;
+        std::printf("  N=%5d (D=64) | Unread KV=%5.2f%% (avg %.0f read) | MaxRelL2=%.5f <= CertL1=%.4f | Exact=%.3fms vs Multipole=%.3fms (%.2fx speedup) [%s]\n",
+                    N, st.unread_kv_pct, st.avg_tokens_read, st.max_rel_l2_err, st.worst_cert_l1,
+                    st.exact_ms, st.multipole_ms, st.speedup, ok ? "PASS" : "FAIL");
+    }
+
+    // 2. FaraidRouter Crystallized Sparsemax vs Softmax (ID N=32 vs 32x OOD N=1024)
+    std::printf("\n[2/4] FaraidRouter Crystallized Simplex Attention (ID N=32 vs 32x OOD N=1024, D=32, beta=10):\n");
+    auto r_id  = cb6faraid::benchmark_faraid_ood_cuda(32,   256, 32, 10.0f);
+    auto r_ood = cb6faraid::benchmark_faraid_ood_cuda(1024, 256, 32, 10.0f);
+    double mse_gain = r_ood.mse_softmax / std::max(1e-9, r_ood.mse_sparsemax);
+    double leak_gain = r_ood.noise_leak_softmax_pct / std::max(1e-6, r_ood.noise_leak_sparsemax_pct);
+    bool pass_faraid = (r_ood.mse_sparsemax < r_ood.mse_softmax && r_ood.noise_leak_sparsemax_pct < r_ood.noise_leak_softmax_pct);
+    std::printf("  ID  (N=  32) | Softmax: MSE=%.5f Leak=%5.2f%% | Faraid Sparsemax: MSE=%.5f Leak=%5.2f%% (supp=%.1f)\n",
+                r_id.mse_softmax, r_id.noise_leak_softmax_pct, r_id.mse_sparsemax, r_id.noise_leak_sparsemax_pct, r_id.avg_support_sparsemax);
+    std::printf("  OOD (N=1024) | Softmax: MSE=%.5f Leak=%5.2f%% | Faraid Sparsemax: MSE=%.5f Leak=%5.2f%% (%.2fx lower MSE, %.2fx less leak) [%s]\n",
+                r_ood.mse_softmax, r_ood.noise_leak_softmax_pct, r_ood.mse_sparsemax, r_ood.noise_leak_sparsemax_pct,
+                mse_gain, leak_gain, pass_faraid ? "PASS" : "FAIL");
+
+    // 3. True Post-Optimizer Residual-SVD Nullspace Barzakh Orthogonality Verification (CUDA)
+    std::printf("\n[3/4] True Post-Optimizer Residual-SVD Barzakh Nullspace Projection (CUDA, D=128):\n");
+    const int D_test = 128, M_test = 128, N_act = 256;
+    std::mt19937 rng(42);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    // Low-rank anchor activation subspace (rank 24 inside D=128)
+    std::vector<float> B_sub(24 * D_test), hA(N_act * D_test, 0.0f);
+    for (float& x : B_sub) x = nd(rng);
+    for (int n = 0; n < N_act; ++n) {
+        for (int r = 0; r < 24; ++r) {
+            float c = nd(rng);
+            for (int d = 0; d < D_test; ++d) hA[n * D_test + d] += c * B_sub[r * D_test + d];
+        }
+    }
+    float* dA = nullptr; double* dSig = nullptr;
+    CB4_CHECK(cudaMalloc(&dA, sizeof(float) * N_act * D_test));
+    CB4_CHECK(cudaMalloc(&dSig, sizeof(double) * D_test * D_test));
+    CB4_CHECK(cudaMemcpy(dA, hA.data(), sizeof(float) * N_act * D_test, cudaMemcpyHostToDevice));
+    CB4_CHECK(cudaMemset(dSig, 0, sizeof(double) * D_test * D_test));
+    dim3 b16(16, 16), g16((D_test + 15) / 16, (D_test + 15) / 16);
+    cb6barzakh::k_accum_cov<<<g16, b16>>>(dA, dSig, N_act, D_test);
+    std::vector<double> hSig(D_test * D_test);
+    CB4_CHECK(cudaMemcpy(hSig.data(), dSig, sizeof(double) * D_test * D_test, cudaMemcpyDeviceToHost));
+    for (double& x : hSig) x /= N_act;
+    std::vector<float> hU; double e_cov = 0.0;
+    int r_svd = cb6barzakh::compute_svd_basis_from_cov(hSig, D_test, 0.97, 0.85, hU, e_cov);
+
+    cb6barzakh::BarzakhLayerBasis basis{D_test, r_svd, e_cov, nullptr};
+    CB4_CHECK(cudaMalloc(&basis.d_U, sizeof(float) * D_test * r_svd));
+    CB4_CHECK(cudaMemcpy(basis.d_U, hU.data(), sizeof(float) * D_test * r_svd, cudaMemcpyHostToDevice));
+
+    std::vector<float> hWold(M_test * D_test), hWnew(M_test * D_test);
+    for (int i = 0; i < M_test * D_test; ++i) { hWold[i] = nd(rng); hWnew[i] = hWold[i] + 0.1f * nd(rng); }
+    float *dWold = nullptr, *dWnew = nullptr, *dT = nullptr;
+    CB4_CHECK(cudaMalloc(&dWold, sizeof(float) * M_test * D_test));
+    CB4_CHECK(cudaMalloc(&dWnew, sizeof(float) * M_test * D_test));
+    CB4_CHECK(cudaMalloc(&dT,    sizeof(float) * M_test * r_svd));
+    CB4_CHECK(cudaMemcpy(dWold, hWold.data(), sizeof(float) * M_test * D_test, cudaMemcpyHostToDevice));
+    CB4_CHECK(cudaMemcpy(dWnew, hWnew.data(), sizeof(float) * M_test * D_test, cudaMemcpyHostToDevice));
+    cb6barzakh::project_matrix_post_opt_cuda(dWnew, dWold, basis, dT, M_test, D_test, 1.0f, 0);
+    CB4_CHECK(cudaDeviceSynchronize());
+    std::vector<float> hWproj(M_test * D_test);
+    CB4_CHECK(cudaMemcpy(hWproj.data(), dWnew, sizeof(float) * M_test * D_test, cudaMemcpyDeviceToHost));
+
+    // Verify exact orthogonality: ||(W_proj - W_old) @ U||_F / ||(W_new - W_old) @ U||_F < 1e-5
+    double raw_in_span = 0.0, proj_in_span = 0.0;
+    for (int m = 0; m < M_test; ++m) {
+        for (int j = 0; j < r_svd; ++j) {
+            double s_raw = 0.0, s_pr = 0.0;
+            for (int k = 0; k < D_test; ++k) {
+                s_raw += (double)(hWnew[m * D_test + k]  - hWold[m * D_test + k]) * hU[k * r_svd + j];
+                s_pr  += (double)(hWproj[m * D_test + k] - hWold[m * D_test + k]) * hU[k * r_svd + j];
+            }
+            raw_in_span  += s_raw * s_raw;
+            proj_in_span += s_pr  * s_pr;
+        }
+    }
+    double leakage_ratio = std::sqrt(proj_in_span) / std::sqrt(std::max(1e-18, raw_in_span));
+    bool pass_barzakh = (r_svd >= 1 && r_svd <= 24 && e_cov >= 0.97 && leakage_ratio < 1e-5);
+    std::printf("  Basis rank=%d/%d (energy=%.2f%%) | Post-Opt Span Leakage ||dW_proj U||/||dW U|| = %.2e [%s]\n",
+                r_svd, D_test, 100.0 * e_cov, leakage_ratio, pass_barzakh ? "PASS" : "FAIL");
+    basis.release();
+    cudaFree(dA); cudaFree(dSig); cudaFree(dWold); cudaFree(dWnew); cudaFree(dT);
+
+    // 4. Layer-2 Bukhari Epistemic Firewall Audit
+    std::printf("\n[4/4] ");
+    bool pass_epi = cb6epistemic::run_epistemic_firewall_audit();
+    bool all_ok = pass_kv && pass_faraid && pass_barzakh && pass_epi;
+    std::printf("OVERALL CB6Q PRIMITIVES VERIFICATION: %s\n", all_ok ? "ALL 4 PASSED!" : "FAILED!");
+    return all_ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
-    bool do_grad = false, do_bench = false, do_chat = false, do_info = false, use_muon = true;
-    std::string train_file, val_file, extrap_file, niah_file, vault_dir, weights_in, weights_out, reply_str;
+    bool do_grad = false, do_bench = false, do_bench_prim = false, do_chat = false, do_info = false, use_muon = true, use_barzakh_svd = true;
+    std::string train_file, val_file, sleep_file, anchor_file, extrap_file, niah_file, vault_dir, weights_in, weights_out, reply_str;
     int steps = 1500, batch = 24, patches = 256, gen_len = 340, seed = -1, dec_mode = 1, eval_every = 150;
-    double lr_max = 1.0e-3, wd = 0.01, muon_scale = 1.5, temp = 0.45, top_p = 0.85;
+    double lr_max = 1.0e-3, wd = 0.01, muon_scale = 1.5, temp = 0.45, top_p = 0.85, barzakh_rho = 0.85;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--grad-check") do_grad = true;
         else if (a == "--bench-decode") do_bench = true;
+        else if (a == "--bench-primitives") do_bench_prim = true;
         else if (a == "--chat") do_chat = true;
         else if (a == "--info") do_info = true;
+        else if (a == "--barzakh-svd") use_barzakh_svd = true;
+        else if (a == "--barzakh-scalar") use_barzakh_svd = false;
         else if (a == "--opt" && i + 1 < argc) { std::string o = argv[++i]; use_muon = (o == "muon" || o == "mp2s"); }
         else if (a == "--train" && i + 1 < argc) train_file = argv[++i];
         else if (a == "--val" && i + 1 < argc) val_file = argv[++i];
+        else if (a == "--sleep" && i + 1 < argc) sleep_file = argv[++i];
+        else if (a == "--anchor" && i + 1 < argc) anchor_file = argv[++i];
+        else if (a == "--barzakh" && i + 1 < argc) barzakh_rho = std::stod(argv[++i]);
         else if (a == "--eval-extrap" && i + 1 < argc) extrap_file = argv[++i];
         else if (a == "--eval-niah" && i + 1 < argc) niah_file = argv[++i];
         else if (a == "--vault" && i + 1 < argc) vault_dir = argv[++i];
@@ -1190,6 +1365,7 @@ int main(int argc, char** argv) {
         else if (a == "--steps" && i + 1 < argc) steps = std::stoi(argv[++i]);
         else if (a == "--batch" && i + 1 < argc) batch = std::stoi(argv[++i]);
         else if (a == "--patches" && i + 1 < argc) patches = std::stoi(argv[++i]);
+        else if (a == "--seq" && i + 1 < argc) patches = std::max(16, std::stoi(argv[++i]) / STRIDE);
         else if (a == "--eval-every" && i + 1 < argc) eval_every = std::stoi(argv[++i]);
         else if (a == "--lr" && i + 1 < argc) lr_max = std::stod(argv[++i]);
         else if (a == "--wd" && i + 1 < argc) wd = std::stod(argv[++i]);
@@ -1201,13 +1377,17 @@ int main(int argc, char** argv) {
         else if (a == "--fp32") dec_mode = 0;
         else if (a == "--fp16") dec_mode = 1;
         else if (a == "--int8") dec_mode = 2;
+        else if (a == "--core-sleep") { /* native CB6Q Barzakh sleep */ }
+        else if (a == "--spawn-chip" && i + 1 < argc) { ++i; }
     }
 
     if (do_grad) return run_grad_check();
+    if (do_bench_prim) return run_primitives_benchmark();
 
     CarbonV6Engine eng;
-    int init_B = (!train_file.empty() || !val_file.empty()) ? batch : 1;
-    int init_M = (!train_file.empty() || !val_file.empty()) ? patches : 64;
+    bool is_train_or_sleep = (!train_file.empty() || !val_file.empty() || !sleep_file.empty());
+    int init_B = is_train_or_sleep ? batch : 1;
+    int init_M = is_train_or_sleep ? patches : 64;
     eng.init(init_B, init_M, (seed >= 0) ? (uint32_t)seed : 42u);
 
     if (!weights_in.empty()) {
@@ -1222,6 +1402,173 @@ int main(int argc, char** argv) {
     if (do_info) return 0;
     if (do_bench) { run_bench_decode(eng); return 0; }
     if (!niah_file.empty()) { run_niah_eval(eng, niah_file, dec_mode); return 0; }
+
+    // Continual Sleep Consolidation Mode (Hobble Anchor-Replay + Soft-Barzakh Elastic Damping + 3-Layer Firewall!)
+    if (!sleep_file.empty()) {
+        std::vector<uint8_t> sdata, adata;
+        int T = patches * STRIDE;
+        if (!load_bytes(sleep_file, sdata) || sdata.size() < (size_t)(T + 512)) {
+            std::fprintf(stderr, "Sleep file too small or missing: %s\n", sleep_file.c_str());
+            return 2;
+        }
+        if (anchor_file.empty() || !load_bytes(anchor_file, adata) || adata.size() < (size_t)(T + 512)) {
+            std::fprintf(stderr, "Anchor file required for CB6Q Sleep Firewall: %s\n", anchor_file.c_str());
+            return 2;
+        }
+        // Hold out tail 15% of sleep file as New-Domain Val
+        size_t sv_sz = std::max<size_t>((size_t)T + 64, std::min<size_t>(65536, sdata.size() / 6));
+        if (sv_sz >= sdata.size() - (size_t)T - 64) sv_sz = sdata.size() / 4;
+        std::vector<uint8_t> svdata(sdata.end() - sv_sz, sdata.end());
+        sdata.resize(sdata.size() - sv_sz);
+
+        auto eval_buf = [&](const std::vector<uint8_t>& buf) -> double {
+            int eb = std::min(batch, std::max(1, (int)(buf.size() / (size_t)T)));
+            int n_ch = std::min(6, std::max(1, (int)(buf.size() / (size_t)(eb * T))));
+            std::vector<uint8_t> tmp((size_t)eb * T);
+            size_t stp = (buf.size() > (size_t)eb * T) ? (buf.size() - (size_t)eb * T) / (size_t)std::max(1, n_ch) : 0;
+            double sum = 0.0;
+            for (int c = 0; c < n_ch; ++c) {
+                std::memcpy(tmp.data(), buf.data() + (size_t)c * stp, (size_t)eb * T);
+                sum += eng.eval_fp64_loss(tmp.data(), eb, patches, true);
+            }
+            return (sum / n_ch) / std::log(2.0);
+        };
+
+        std::vector<float> w_base(eng.L.total);
+        CB4_CHECK(cudaMemcpy(w_base.data(), eng.d_w, (size_t)eng.L.total * sizeof(float), cudaMemcpyDeviceToHost));
+
+        double before_new = eval_buf(svdata);
+        double before_anc = eval_buf(adata);
+        std::printf("==========================================================================\n");
+        std::printf("CarbonBrain CB6Q Continual SLEEP (Hobble-Replay + %s Barzakh rho=%.2f)\n",
+                    use_barzakh_svd ? "TRUE Post-Opt Residual-SVD Nullspace" : "Scalar Elastic", barzakh_rho);
+        std::printf("  BEFORE Sleep | New-Domain Val BPC = %.4f | Core Anchor BPC = %.4f\n", before_new, before_anc);
+        std::fflush(stdout);
+
+        // Extract per-layer Residual-SVD orthonormal bases U_l from real anchor activations on GPU!
+        std::vector<cb6barzakh::BarzakhLayerBasis> svd_mix(N_LAYERS), svd_ffn(N_LAYERS);
+        float *d_w_snap = nullptr, *d_barz_T = nullptr;
+        if (use_barzakh_svd) {
+            double* d_sig = nullptr;
+            CB4_CHECK(cudaMalloc(&d_sig, sizeof(double) * D_MOD * D_MOD));
+            CB4_CHECK(cudaMalloc(&d_w_snap, (size_t)eng.L.total * sizeof(float)));
+            CB4_CHECK(cudaMalloc(&d_barz_T, (size_t)std::max(3 * D_MOD, 2 * FFN_HID) * D_MOD * sizeof(float)));
+
+            int ab = std::min(batch, std::max(1, (int)(adata.size() / (size_t)T)));
+            int n_anc_batches = std::min(4, std::max(1, (int)(adata.size() / (size_t)(ab * T))));
+            std::vector<uint8_t> atmp((size_t)ab * T);
+            size_t astp = (adata.size() > (size_t)ab * T) ? (adata.size() - (size_t)ab * T) / (size_t)std::max(1, n_anc_batches) : 0;
+            std::vector<std::vector<double>> cov_mix(N_LAYERS, std::vector<double>(D_MOD * D_MOD, 0.0));
+            std::vector<std::vector<double>> cov_ffn(N_LAYERS, std::vector<double>(D_MOD * D_MOD, 0.0));
+            std::vector<double> hsig(D_MOD * D_MOD);
+            dim3 b16(16, 16), g16((D_MOD + 15) / 16, (D_MOD + 15) / 16);
+
+            for (int c = 0; c < n_anc_batches; ++c) {
+                std::memcpy(atmp.data(), adata.data() + (size_t)c * astp, (size_t)ab * T);
+                eng.forward(atmp.data(), ab, patches, true);
+                CB4_CHECK(cudaStreamSynchronize(eng.stream));
+                int BM_a = ab * patches;
+                for (int l = 0; l < N_LAYERS; ++l) {
+                    const float* act_m = eng.L.lay[l].is_attn ? eng.la[l].h1 : eng.la[l].c4;
+                    CB4_CHECK(cudaMemset(d_sig, 0, sizeof(double) * D_MOD * D_MOD));
+                    cb6barzakh::k_accum_cov<<<g16, b16>>>(act_m, d_sig, BM_a, D_MOD);
+                    CB4_CHECK(cudaMemcpy(hsig.data(), d_sig, sizeof(double) * D_MOD * D_MOD, cudaMemcpyDeviceToHost));
+                    for (size_t q = 0; q < hsig.size(); ++q) cov_mix[l][q] += hsig[q] / (double)(BM_a * n_anc_batches);
+
+                    CB4_CHECK(cudaMemset(d_sig, 0, sizeof(double) * D_MOD * D_MOD));
+                    cb6barzakh::k_accum_cov<<<g16, b16>>>(eng.la[l].h2, d_sig, BM_a, D_MOD);
+                    CB4_CHECK(cudaMemcpy(hsig.data(), d_sig, sizeof(double) * D_MOD * D_MOD, cudaMemcpyDeviceToHost));
+                    for (size_t q = 0; q < hsig.size(); ++q) cov_ffn[l][q] += hsig[q] / (double)(BM_a * n_anc_batches);
+                }
+            }
+            cudaFree(d_sig);
+
+            int sum_r = 0;
+            for (int l = 0; l < N_LAYERS; ++l) {
+                std::vector<float> hU; double ec = 0.0;
+                int rm = cb6barzakh::compute_svd_basis_from_cov(cov_mix[l], D_MOD, 0.97, 0.85, hU, ec);
+                svd_mix[l] = {D_MOD, rm, ec, nullptr};
+                CB4_CHECK(cudaMalloc(&svd_mix[l].d_U, (size_t)D_MOD * rm * sizeof(float)));
+                CB4_CHECK(cudaMemcpy(svd_mix[l].d_U, hU.data(), (size_t)D_MOD * rm * sizeof(float), cudaMemcpyHostToDevice));
+
+                int rf = cb6barzakh::compute_svd_basis_from_cov(cov_ffn[l], D_MOD, 0.97, 0.85, hU, ec);
+                svd_ffn[l] = {D_MOD, rf, ec, nullptr};
+                CB4_CHECK(cudaMalloc(&svd_ffn[l].d_U, (size_t)D_MOD * rf * sizeof(float)));
+                CB4_CHECK(cudaMemcpy(svd_ffn[l].d_U, hU.data(), (size_t)D_MOD * rf * sizeof(float), cudaMemcpyHostToDevice));
+                sum_r += rm + rf;
+            }
+            std::printf("  [Barzakh SVD] Extracted %d layer bases on GPU (avg rank = %.1f / %d, tau=0.97, cap<=85%%)\n",
+                        2 * N_LAYERS, (double)sum_r / (2 * N_LAYERS), D_MOD);
+            std::fflush(stdout);
+        }
+
+        std::mt19937 rng(2027);
+        std::uniform_int_distribution<size_t> d_new(0, sdata.size() - T - 1);
+        std::uniform_int_distribution<size_t> d_anc(0, adata.size() - T - 1);
+        std::vector<uint8_t> h_batch((size_t)batch * T);
+        double sleep_lr = std::min(lr_max, 1.5e-4);
+
+        for (int s = 1; s <= steps; ++s) {
+            // 75% core anchor replay + 25% new book (strict Hobble anti-forgetting!)
+            for (int b = 0; b < batch; ++b) {
+                bool is_anc = ((b & 3) != 0);
+                const auto& src = is_anc ? adata : sdata;
+                size_t off = is_anc ? d_anc(rng) : d_new(rng);
+                std::memcpy(h_batch.data() + (size_t)b * T, src.data() + off, T);
+            }
+            double prog = (double)s / std::max(1, steps);
+            double lr = sleep_lr * (0.15 + 0.85 * 0.5 * (1.0 + std::cos(3.141592653589793 * prog)));
+            if (use_barzakh_svd) {
+                CB4_CHECK(cudaMemcpyAsync(d_w_snap, eng.d_w, (size_t)eng.L.total * sizeof(float), cudaMemcpyDeviceToDevice, eng.stream));
+            }
+            eng.forward(h_batch.data(), batch, patches, true);
+            float loss_nats = eng.compute_loss_and_backward(batch, patches, true);
+            eng.optimizer_step((float)lr, 0.005f, 0.5f, false, 1.0f); // bounded micro-step grad norm <= 0.5!
+            if (use_barzakh_svd) {
+                // MANDATORY RULE: Project POST-OPTIMIZER delta dW = W_new - W_old onto orthogonal complement of U_l!
+                for (int l = 0; l < N_LAYERS; ++l) {
+                    const auto& lo = eng.L.lay[l];
+                    int mix_off = lo.is_attn ? lo.att_qkv_w : lo.wy_vug_w;
+                    cb6barzakh::project_matrix_post_opt_cuda(
+                        eng.d_w + mix_off, d_w_snap + mix_off, svd_mix[l], d_barz_T, 3 * D_MOD, D_MOD, (float)barzakh_rho, eng.stream);
+                    cb6barzakh::project_matrix_post_opt_cuda(
+                        eng.d_w + lo.ffn1_w, d_w_snap + lo.ffn1_w, svd_ffn[l], d_barz_T, 2 * FFN_HID, D_MOD, (float)barzakh_rho, eng.stream);
+                }
+                CB4_CHECK(cudaStreamSynchronize(eng.stream));
+            }
+            if (s % 40 == 0 || s == steps) {
+                std::printf("  Sleep %04d/%04d | Loss BPC=%.4f\n", s, steps, loss_nats / std::log(2.0));
+                std::fflush(stdout);
+            }
+        }
+
+        if (use_barzakh_svd) {
+            for (int l = 0; l < N_LAYERS; ++l) { svd_mix[l].release(); svd_ffn[l].release(); }
+            cudaFree(d_w_snap); cudaFree(d_barz_T);
+        } else {
+            // Legacy Scalar Soft-Barzakh elastic consolidation toward anchor trunk (for A/B comparison!)
+            float alpha = (float)std::max(0.25, std::min(1.0, 1.0 - 0.45 * barzakh_rho));
+            std::vector<float> w_new(eng.L.total);
+            CB4_CHECK(cudaMemcpy(w_new.data(), eng.d_w, (size_t)eng.L.total * sizeof(float), cudaMemcpyDeviceToHost));
+            for (int i = 0; i < eng.L.total; ++i) w_new[i] = w_base[i] + alpha * (w_new[i] - w_base[i]);
+            CB4_CHECK(cudaMemcpy(eng.d_w, w_new.data(), (size_t)eng.L.total * sizeof(float), cudaMemcpyHostToDevice));
+        }
+
+        double after_new = eval_buf(svdata);
+        double after_anc = eval_buf(adata);
+        double d_new_bpc = after_new - before_new;
+        double d_anc_bpc = after_anc - before_anc;
+        std::printf("  AFTER  Sleep | New-Domain Val BPC = %.4f (delta=%+.4f) | Core Anchor BPC = %.4f (delta=%+.4f)\n",
+                    after_new, d_new_bpc, after_anc, d_anc_bpc);
+        if (d_new_bpc <= -0.015 && d_anc_bpc <= 0.035) {
+            std::printf("  [PROMOTION GATE PASSED] New knowledge consolidated with guarded core anchor!\n");
+            if (!weights_out.empty()) eng.save_cb6(weights_out);
+            return 0;
+        } else {
+            std::printf("  [FIREWALL REJECTED] Candidate did not meet safety gate (d_new=%+.4f, d_anc=%+.4f).\n", d_new_bpc, d_anc_bpc);
+            return 2;
+        }
+    }
 
     // Training Loop (Pure CUDA 13.2 + Optional Muon/MP-2S Polar Optimizer + Best-Val Snapshot + Spike Rollback!)
     if (!train_file.empty()) {

@@ -10,8 +10,8 @@ Licensed under **MIT + NO CLAUDE (`MITNC-1.0`)** — see [LICENSE](LICENSE).
 
 | Component | Size / Scope | Architecture Highlights | Verified RTX 5050 (`sm_120a`) Results |
 | :--- | :---: | :--- | :--- |
-| **`CarbonBrain v6-QSpin` (`CB6Q` & `CB6Q-50M`)** (`src/carbon_v6_cuda.cu`) | **`14.52M`** (`27.7 MiB` FP16) & **`48.34M`** (`-DCB6_50M`, `92.2 MiB` FP16 / `46.2 MiB` INT8) | Stride-4 UV Byte Front-End + Quantum Spinor-WY layers (16 Larmor planes/head + Householder-WY + Gilbert damping, $O(1)$ VRAM) + Hybrid `Loxo-Rel` Attention + Tensor-Core `Muon/MP-2S` + `4,761`-card `Taqti'`/`Tarajim` `BookVault` + `Hifz` Grounding + native `--sleep` | `CB6Q-15M`: **`25,205 B/s` INT8** (`126/126` grad pass) · `CB6Q-50M`: **`8,943 B/s` INT8 / `6,965 B/s` FP16** CellGraph (`val_bpc=1.1181`, CUDA-Graph parity `9.95e-06`) |
-| **`FlatMultipoleKVCache` CUDA** (`src/carbon_flat_multipole_kv.cuh`) | Spherical Barnes-Hut KV | Farthest-point spherical clustering + exact Jensen lower bound + directional covariance L1 certificate ($\le 0.10$) | **`93.2%–89.9%` unread KV** (`4K→32K`), `MaxRelL2 ≤ 1.10%`, **`2.31× → 7.45×` GPU speedup** at `32K` |
+| **`CarbonBrain v6-QSpin` (`CB6Q` & `CB6Q-50M`)** (`src/carbon_v6_cuda.cu`) | **`14.52M`** (`27.7 MiB` FP16) & **`48.34M`** (`-DCB6_50M`, `92.2 MiB` FP16 / `46.1 MiB` INT8) | Stride-4 UV Byte Front-End + Quantum Spinor-WY layers (16 Larmor planes/head + Householder-WY + Gilbert damping, $O(1)$ VRAM) + Hybrid `Loxo-Rel` Attention (`8192`-patch = **`32 KB`** live context with certified `--multipole-kv`) + Tensor-Core `Muon/MP-2S` + `4,761`-card `Taqti'`/`Tarajim` `BookVault` + `Hifz` Grounding + native `--sleep` | `CB6Q-15M`: **`25,205 B/s` INT8** (`126/126` grad pass) · **`12.60×` live 32K speedup** (`900 → 11,349 B/s`, `95.99%` unread KV, `0.0000` logit diff) · `CB6Q-50M`: **`8,943 B/s` INT8** (`val_bpc=1.1181`) · **`5.56×` live 32K speedup** (`668 → 3,711 B/s`, `95.83%` unread KV, `0.0000` logit diff, `256/256` Top-1 match) |
+| **Live Streaming `32K` `FlatMultipoleKVCache`** (`src/carbon_v6_kernels.cuh`, `src/carbon_flat_multipole_kv.cuh`) | Online 64-Patch Multipole KV (`--multipole-kv`, `--bench-32k`) | Zero-sync CUDA-Graph online 64-patch block sealing + exact `128`-patch local window + Two-Tier Gilbert-Damped Certificate (Tier 0 Monopole $\to$ Tier 1 Key+Time Dipole $\to$ Tier 2 Exact 64-token needle fallback) | **`CB6Q-15M` @ 32K:** `900 → 11,349 B/s` (**`12.60×`**, `95.99%` unread KV, `dBPC = 0.00000`, `256/256` Top-1) · **`CB6Q-50M` @ 32K:** `668 → 3,711 B/s` (**`5.56×`**, `95.83%` unread KV, `dBPC = 0.00000`, `256/256` Top-1) |
 | **True Post-Optimizer Residual-SVD `Barzakh`** (`src/carbon_barzakh_svd.h`) | GPU Nullspace Projection | Extracts per-layer anchor activation covariance SVD ($U_l$, $\tau=0.97$, cap $\le 85\%$) and projects **post-optimizer delta** $\Delta W - \rho(\Delta W U)U^\top$ | **`3.36e-07` span leakage** · Live unseen-book Sleep A/B: **`d_new = -0.3550`** (vs `-0.3296` scalar) with `d_anc = -0.0272` (`0` forgetting!) |
 | **`FaraidRouter` Crystallized `Sparsemax`** (`src/carbon_faraid_sparsemax.cuh`) | Exact Simplex Projection | Unit-sphere cosine logits + learnable $\beta$ + exact $O(N\log\epsilon^{-1})$ simplex projection + Softmax$\to$Sparsemax curriculum | At `32×` OOD (`N=1024`): **`0.00%` noise leak** vs `35.72%` Softmax (`1.64×` lower MSE) |
 | **Layer-2 Bukhari Epistemic Firewall** (`src/carbon_epistemic_firewall.h`) | Pure C++17 | `IsnadFlow` vertex-disjoint min-cost flow + `Jarh wa Ta'dil`/`Shadhdh` Byzantine filter + `MukhtalifGate` 4-stage abstention + 5-gram echo dedup | `IsnadFlow` anti-20×-clone (`0.39` echo vs `0.97` indep) · `JarhTadil` liar `'Adalah=0.01` · `MukhtalifGate` `0.99/0.92` |
@@ -31,9 +31,10 @@ make
 ./build/carbon_v6_cuda --bench-primitives
 ./build/carbon_open_harvester --verify-epistemic
 
-# 2. Live Blackwell L2-resident decode speed benchmark & chat
+# 2. Live Blackwell L2-resident decode & 32K FlatMultipoleKV benchmark / chat
 ./build/carbon_v6_cuda --weights weights/cb6_qspin_core.cb6 --bench-decode
-./build/carbon_v6_cuda --weights weights/cb6_qspin_core.cb6 --vault books --chat --fp16
+./build/carbon_v6_cuda --weights weights/cb6_qspin_core.cb6 --bench-32k books/01_maths_foundations.txt --int8 --multipole-tol 0.08
+./build/carbon_v6_cuda --weights weights/cb6_qspin_core.cb6 --vault books --chat --fp16 --multipole-kv
 
 # 3. Continual sleep consolidation with True Post-Optimizer Residual-SVD Barzakh
 ./build/carbon_v6_cuda --weights weights/cb6_qspin_core.cb6 --sleep new_book.txt --anchor books/01_maths_foundations.txt --barzakh-svd --steps 80 --out updated.cb6

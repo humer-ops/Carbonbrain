@@ -150,8 +150,8 @@ static std::string normalize_qa_block(const std::string& resp) {
 }
 
 int main(int argc, char** argv) {
-    std::string books_dir = "/mnt/d/carbonbrain_vault/books";
-    std::string out_file  = "/mnt/d/carbonbrain_vault/corpora/qwen8b_distilled_books_qa.txt";
+    std::string books_dir = "./books";
+    std::string out_file  = "./corpora/distilled_books_qa.txt";
     std::string model     = "qwen3:8b";
     int max_chunks = 60;
     bool unload_after = true;

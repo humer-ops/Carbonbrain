@@ -524,7 +524,7 @@ static void harvest_pmc_oa(const fs::path& books_dir, const fs::path& inbox_dir,
 }
 
 int main(int argc, char** argv) {
-    std::string vault_dir = "/mnt/d/carbonbrain_vault";
+    std::string vault_dir = "./carbon_vault";
     std::string mode = "all";
     bool feed_inbox = true;
     int gut_limit = 4;

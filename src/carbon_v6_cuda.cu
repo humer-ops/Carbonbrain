@@ -48,7 +48,7 @@ static constexpr int D_MOD       = 512;             // 8 x 64 (exact WMMA!)
 static constexpr int FFN_HID     = 1536;            // 24 x 64 (3x SwiGLU!)
 static constexpr int N_HEADS     = 16;              // 16 x 32 = 512
 static constexpr int N_LAYERS    = 14;              // 11 QSpin-WY + 3 Loxo-Rel Attn
-static constexpr int MAX_KV_CACHE = 2048;
+static constexpr int MAX_KV_CACHE = 8192;           // 8192 patches = 32,768 bytes (32 KB exact/multipole!)
 
 static inline bool is_attn_layer(int l) { return (l == 4 || l == 9 || l == 13); }
 static inline int  attn_slot_idx(int l) { return (l == 4) ? 0 : (l == 9 ? 1 : (l == 13 ? 2 : -1)); }
@@ -63,7 +63,7 @@ static constexpr int D_MOD       = 384;             // 6 x 64
 static constexpr int FFN_HID     = 1024;            // 2*F = 2048 = 32 x 64
 static constexpr int N_HEADS     = 12;              // 12 x 32 = 384
 static constexpr int N_LAYERS    = 8;
-static constexpr int MAX_KV_CACHE = 2048;           // 2048 patches = 8,192 bytes exact recall!
+static constexpr int MAX_KV_CACHE = 8192;           // 8192 patches = 32,768 bytes (32 KB exact/multipole!)
 
 static inline bool is_attn_layer(int l) { return (l == 3 || l == 7); }
 static inline int  attn_slot_idx(int l) { return (l == 3) ? 0 : (l == 7 ? 1 : -1); }
@@ -227,6 +227,13 @@ struct CarbonV6Engine {
 
     float *d_dec_s[N_LAYERS] = {}, *d_dec_conv[N_LAYERS] = {};
     float *d_kv_k[N_ATTN_LAYERS] = {}, *d_kv_v[N_ATTN_LAYERS] = {};
+    // Streaming Lesson-6 FlatMultipoleKV GPU Bank (32 KB certified context, CUDA-Graph safe!)
+    static constexpr int MP_MAX_BLKS = MAX_KV_CACHE / cb6::MP_BLK_SZ;
+    float *d_mp_mk[N_ATTN_LAYERS] = {}, *d_mp_vsum[N_ATTN_LAYERS] = {}, *d_mp_tvdip[N_ATTN_LAYERS] = {};
+    float *d_mp_kvdip[N_ATTN_LAYERS] = {}, *d_mp_meta[N_ATTN_LAYERS] = {};
+    unsigned long long *d_mp_stats = nullptr;
+    bool use_multipole_kv = false;
+    float multipole_tol = 0.08f;
     float *d_dec_pack = nullptr, *d_dec_x = nullptr, *d_dec_h = nullptr, *d_dec_c4 = nullptr;
     float *d_dec_vug = nullptr, *d_dec_bd = nullptr, *d_dec_mix = nullptr, *d_dec_y = nullptr;
     float *d_dec_ffn1 = nullptr, *d_dec_ffna = nullptr, *d_dec_base = nullptr, *d_dec_logits = nullptr;
@@ -350,9 +357,16 @@ struct CarbonV6Engine {
             d_dec_conv[l] = alloc_f(4 * D_MOD);
         }
         for (int k = 0; k < N_ATTN_LAYERS; ++k) {
-            d_kv_k[k] = alloc_f((size_t)N_HEADS * MAX_KV_CACHE * 32);
-            d_kv_v[k] = alloc_f((size_t)N_HEADS * MAX_KV_CACHE * 32);
+            d_kv_k[k]     = alloc_f((size_t)N_HEADS * MAX_KV_CACHE * 32);
+            d_kv_v[k]     = alloc_f((size_t)N_HEADS * MAX_KV_CACHE * 32);
+            d_mp_mk[k]    = alloc_f((size_t)N_HEADS * MP_MAX_BLKS * 32);
+            d_mp_vsum[k]  = alloc_f((size_t)N_HEADS * MP_MAX_BLKS * 32);
+            d_mp_tvdip[k] = alloc_f((size_t)N_HEADS * MP_MAX_BLKS * 32);
+            d_mp_kvdip[k] = alloc_f((size_t)N_HEADS * MP_MAX_BLKS * 1024);
+            d_mp_meta[k]  = alloc_f((size_t)N_HEADS * MP_MAX_BLKS * 4);
         }
+        CB4_CHECK(cudaMalloc(&d_mp_stats, 2 * sizeof(unsigned long long)));
+        CB4_CHECK(cudaMemset(d_mp_stats, 0, 2 * sizeof(unsigned long long)));
         d_dec_pack   = alloc_f(P_DIM);
         d_dec_x      = alloc_f(D_MOD);
         d_dec_h      = alloc_f(D_MOD);
@@ -709,9 +723,17 @@ struct CarbonV6Engine {
             } else {
                 int aslot = attn_slot_idx(l);
                 launch_gemv(dv_lay[l].mix_in, d_dec_h, d_w + lo.att_qkv_b, d_dec_vug, 0);
-                cb6::k_loxo_attn_step<<<N_HEADS, 32, 0, stream>>>(
-                    d_dec_vug, d_w + lo.att_beta, d_w + lo.att_gamma,
-                    d_kv_k[aslot], d_kv_v[aslot], d_dec_pos, MAX_KV_CACHE, d_dec_mix, N_HEADS);
+                if (use_multipole_kv) {
+                    cb6::k_loxo_multipole_attn_step<<<N_HEADS, 32, 0, stream>>>(
+                        d_dec_vug, d_w + lo.att_beta, d_w + lo.att_gamma,
+                        d_kv_k[aslot], d_kv_v[aslot],
+                        d_mp_mk[aslot], d_mp_vsum[aslot], d_mp_tvdip[aslot], d_mp_kvdip[aslot], d_mp_meta[aslot],
+                        d_dec_pos, MAX_KV_CACHE, multipole_tol, d_mp_stats, d_dec_mix, N_HEADS);
+                } else {
+                    cb6::k_loxo_attn_step<<<N_HEADS, 32, 0, stream>>>(
+                        d_dec_vug, d_w + lo.att_beta, d_w + lo.att_gamma,
+                        d_kv_k[aslot], d_kv_v[aslot], d_dec_pos, MAX_KV_CACHE, d_dec_mix, N_HEADS);
+                }
                 launch_gemv(dv_lay[l].mix_out, d_dec_mix, d_w + lo.att_out_b, d_dec_y, 0);
             }
             cb4::k_add_inplace<<<(D_MOD + 255) / 256, 256, 0, stream>>>(d_dec_x, d_dec_y, D_MOD);
@@ -746,7 +768,9 @@ struct CarbonV6Engine {
         for (int k = 0; k < N_ATTN_LAYERS; ++k) {
             CB4_CHECK(cudaMemsetAsync(d_kv_k[k], 0, (size_t)N_HEADS * MAX_KV_CACHE * 32 * sizeof(float), stream));
             CB4_CHECK(cudaMemsetAsync(d_kv_v[k], 0, (size_t)N_HEADS * MAX_KV_CACHE * 32 * sizeof(float), stream));
+            CB4_CHECK(cudaMemsetAsync(d_mp_meta[k], 0, (size_t)N_HEADS * MP_MAX_BLKS * 4 * sizeof(float), stream));
         }
+        CB4_CHECK(cudaMemsetAsync(d_mp_stats, 0, 2 * sizeof(unsigned long long), stream));
         std::memset(h_hist7, 0, sizeof(h_hist7));
         std::memset(h_cell4, 0, sizeof(h_cell4));
         dec_cell_m = 0; dec_slot = 0;
@@ -1335,17 +1359,178 @@ static int run_primitives_benchmark() {
     return all_ok ? 0 : 1;
 }
 
+// =============================================================================
+// Live 32K-Byte (8,192-Patch) Streaming Decode Benchmark on Real Trained Weights:
+// Exact k_loxo_attn_step vs. Live Certified FlatMultipoleKV (CUDA-Graph Mode!)
+// =============================================================================
+static int run_bench_32k_multipole(CarbonV6Engine& eng, const std::string& text_file, int dec_mode, float tol) {
+    std::vector<uint8_t> data;
+    if (!text_file.empty()) {
+        load_bytes(text_file, data);
+    }
+    if (data.size() < 32768) {
+        size_t orig = data.size();
+        data.resize(32768);
+        if (orig > 64) {
+            for (size_t i = orig; i < 32768; ++i) data[i] = data[i % orig];
+        } else {
+            static const char* sample =
+                "Newton's laws of motion describe classical mechanics: inertia, F = ma, and action-reaction. "
+                "Quantum mechanics evolves wavefunctions via the Schrodinger equation and unitary spinors. ";
+            size_t slen = std::strlen(sample);
+            for (size_t i = 0; i < 32768; ++i) data[i] = (uint8_t)sample[i % slen];
+        }
+    }
+
+    const int EVAL_TAIL = 256; // Measure exact logits + BPC on last 256 bytes at each checkpoint!
+    const int ckpts[4] = {4096, 8192, 16384, 32768};
+
+    std::printf("====================================================================================================\n");
+    std::printf("CarbonBrain CB6Q Live 32K Streaming Decode Benchmark (Exact KV vs Certified FlatMultipoleKV)\n");
+    std::printf("  Model: %d params | Mode: %s | Multipole L1 Tol: %.2f | Max KV Cache: %d patches (%d B)\n",
+                eng.L.total, dec_mode == 2 ? "INT8" : (dec_mode == 1 ? "FP16" : "FP32"),
+                tol, MAX_KV_CACHE, MAX_KV_CACHE * STRIDE);
+    std::printf("====================================================================================================\n");
+    std::printf("  %-7s | %-18s | %-18s | %-7s | %-10s | %-11s | %-10s\n",
+                "Ctx", "Exact KV (B/s)", "Multipole KV (B/s)", "Speedup", "Unread KV%", "Logit dMax", "Delta BPC");
+    std::printf("  --------+--------------------+--------------------+---------+------------+-------------+-----------\n");
+
+    struct ModeOut {
+        double ms_win[4] = {};
+        double bpc_32k = 0.0;
+        std::vector<float> tail_logits;
+        double unread_pct[4] = {};
+    };
+
+    auto run_pass = [&](bool multipole) -> ModeOut {
+        ModeOut out;
+        eng.use_multipole_kv = multipole;
+        eng.multipole_tol = tol;
+        eng.build_decode_bank(dec_mode);
+        eng.decode_reset();
+
+        int next_c = 0;
+        int cur_byte = 0;
+        double sum_nll = 0.0;
+        out.tail_logits.reserve((size_t)EVAL_TAIL * VOCAB);
+
+        while (next_c < 4) {
+            int target = ckpts[next_c];
+            int pre_end = target - EVAL_TAIL;
+            while (cur_byte < pre_end) {
+                eng.commit_byte(data[cur_byte++], true);
+            }
+            CB4_CHECK(cudaStreamSynchronize(eng.stream));
+            unsigned long long st0[2] = {0, 0}, st1[2] = {0, 0};
+            if (multipole) CB4_CHECK(cudaMemcpy(st0, eng.d_mp_stats, 16, cudaMemcpyDeviceToHost));
+
+            auto t0 = std::chrono::steady_clock::now();
+            if (next_c == 3) {
+                // At 32K: also evaluate full exact byte-by-byte logits & BPC on the final 256 bytes!
+                for (int k = 0; k < EVAL_TAIL; ++k) {
+                    float lg[VOCAB];
+                    eng.eval_current_byte_logits(lg);
+                    for (int v = 0; v < VOCAB; ++v) out.tail_logits.push_back(lg[v]);
+                    double mx = lg[0];
+                    for (int v = 1; v < VOCAB; ++v) if (lg[v] > mx) mx = lg[v];
+                    double se = 0.0;
+                    for (int v = 0; v < VOCAB; ++v) se += std::exp((double)lg[v] - mx);
+                    sum_nll += (mx + std::log(se)) - (double)lg[data[cur_byte]];
+                    eng.commit_byte(data[cur_byte++], true);
+                }
+            } else {
+                for (int k = 0; k < EVAL_TAIL; ++k) eng.commit_byte(data[cur_byte++], true);
+            }
+            CB4_CHECK(cudaStreamSynchronize(eng.stream));
+            double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            out.ms_win[next_c] = ms;
+            if (multipole) {
+                CB4_CHECK(cudaMemcpy(st1, eng.d_mp_stats, 16, cudaMemcpyDeviceToHost));
+                double tot_p = (double)(st1[0] - st0[0]);
+                double ex_r  = (double)(st1[1] - st0[1]);
+                out.unread_pct[next_c] = (tot_p > 0.0) ? (100.0 * (1.0 - ex_r / tot_p)) : 0.0;
+            }
+            next_c++;
+        }
+        out.bpc_32k = (sum_nll / (double)EVAL_TAIL) / std::log(2.0);
+        return out;
+    };
+
+    ModeOut ex = run_pass(false);
+    ModeOut mp = run_pass(true);
+
+    // Measure pure CellGraph throughput at 32K (without eval_current_byte_logits host sync!)
+    double cell_ex_ms[4] = {}, cell_mp_ms[4] = {};
+    for (int i = 0; i < 3; ++i) { cell_ex_ms[i] = ex.ms_win[i]; cell_mp_ms[i] = mp.ms_win[i]; }
+    // Re-time final 256 bytes pure CellGraph at 32K (context already filled to 32K!)
+    auto time_32k_cell = [&](bool multipole) -> double {
+        eng.use_multipole_kv = multipole;
+        eng.multipole_tol = tol;
+        eng.build_decode_bank(dec_mode);
+        eng.decode_reset();
+        for (int i = 0; i < 32768 - EVAL_TAIL; ++i) eng.commit_byte(data[i], true);
+        CB4_CHECK(cudaStreamSynchronize(eng.stream));
+        auto t0 = std::chrono::steady_clock::now();
+        for (int i = 32768 - EVAL_TAIL; i < 32768; ++i) eng.commit_byte(data[i], true);
+        CB4_CHECK(cudaStreamSynchronize(eng.stream));
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    };
+    cell_ex_ms[3] = time_32k_cell(false);
+    cell_mp_ms[3] = time_32k_cell(true);
+
+    double max_ldiff = 0.0, mean_ldiff = 0.0;
+    int top1_match = 0;
+    for (int k = 0; k < EVAL_TAIL; ++k) {
+        int b_ex = 0, b_mp = 0;
+        for (int v = 0; v < VOCAB; ++v) {
+            float a = ex.tail_logits[(size_t)k * VOCAB + v];
+            float b = mp.tail_logits[(size_t)k * VOCAB + v];
+            double df = std::fabs((double)a - (double)b);
+            max_ldiff = std::max(max_ldiff, df);
+            mean_ldiff += df;
+            if (a > ex.tail_logits[(size_t)k * VOCAB + b_ex]) b_ex = v;
+            if (b > mp.tail_logits[(size_t)k * VOCAB + b_mp]) b_mp = v;
+        }
+        if (b_ex == b_mp) top1_match++;
+    }
+    mean_ldiff /= ((double)EVAL_TAIL * VOCAB);
+
+    for (int i = 0; i < 4; ++i) {
+        double ex_bps = (double)EVAL_TAIL / (cell_ex_ms[i] * 1e-3);
+        double mp_bps = (double)EVAL_TAIL / (cell_mp_ms[i] * 1e-3);
+        double sp = mp_bps / std::max(1e-6, ex_bps);
+        if (i < 3) {
+            std::printf("  %5d B | %8.0f B/s (%4.2fms) | %8.0f B/s (%4.2fms) | %6.2fx |   %6.2f%%  |      -      |     -\n",
+                        ckpts[i], ex_bps, cell_ex_ms[i] / 64.0, mp_bps, cell_mp_ms[i] / 64.0, sp, mp.unread_pct[i]);
+        } else {
+            std::printf("  %5d B | %8.0f B/s (%4.2fms) | %8.0f B/s (%4.2fms) | %6.2fx |   %6.2f%%  |  %.4f    | %+.5f\n",
+                        ckpts[i], ex_bps, cell_ex_ms[i] / 64.0, mp_bps, cell_mp_ms[i] / 64.0, sp, mp.unread_pct[i],
+                        max_ldiff, mp.bpc_32k - ex.bpc_32k);
+        }
+    }
+    std::printf("----------------------------------------------------------------------------------------------------\n");
+    std::printf("  32K Quality Parity | Exact BPC=%.4f vs Multipole BPC=%.4f (delta=%+.5f) | Mean Logit Diff=%.5f | Top-1 Match=%d/%d (%.1f%%)\n",
+                ex.bpc_32k, mp.bpc_32k, mp.bpc_32k - ex.bpc_32k, mean_ldiff,
+                top1_match, EVAL_TAIL, 100.0 * top1_match / EVAL_TAIL);
+    std::printf("====================================================================================================\n");
+    return 0;
+}
+
 int main(int argc, char** argv) {
-    bool do_grad = false, do_bench = false, do_bench_prim = false, do_chat = false, do_info = false, use_muon = true, use_barzakh_svd = true;
-    std::string train_file, val_file, sleep_file, anchor_file, extrap_file, niah_file, vault_dir, weights_in, weights_out, reply_str;
+    bool do_grad = false, do_bench = false, do_bench_prim = false, do_bench_32k = false;
+    bool do_chat = false, do_info = false, use_muon = true, use_barzakh_svd = true, use_multipole = false;
+    std::string train_file, val_file, sleep_file, anchor_file, extrap_file, niah_file, bench32k_file, vault_dir, weights_in, weights_out, reply_str;
     int steps = 1500, batch = 24, patches = 256, gen_len = 340, seed = -1, dec_mode = 1, eval_every = 150;
-    double lr_max = 1.0e-3, wd = 0.01, muon_scale = 1.5, temp = 0.45, top_p = 0.85, barzakh_rho = 0.85;
+    double lr_max = 1.0e-3, wd = 0.01, muon_scale = 1.5, temp = 0.45, top_p = 0.85, barzakh_rho = 0.85, multipole_tol = 0.08;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--grad-check") do_grad = true;
         else if (a == "--bench-decode") do_bench = true;
         else if (a == "--bench-primitives") do_bench_prim = true;
+        else if (a == "--bench-32k") { do_bench_32k = true; if (i + 1 < argc && argv[i + 1][0] != '-') bench32k_file = argv[++i]; }
+        else if (a == "--multipole-kv") use_multipole = true;
+        else if (a == "--multipole-tol" && i + 1 < argc) multipole_tol = std::stod(argv[++i]);
         else if (a == "--chat") do_chat = true;
         else if (a == "--info") do_info = true;
         else if (a == "--barzakh-svd") use_barzakh_svd = true;
@@ -1399,8 +1584,12 @@ int main(int argc, char** argv) {
                     weights_in.c_str(), eng.L.total, eng.L.total * 2.0 / 1048576.0, eng.L.total * 1.0 / 1048576.0);
     }
 
+    eng.use_multipole_kv = use_multipole;
+    eng.multipole_tol = (float)multipole_tol;
+
     if (do_info) return 0;
     if (do_bench) { run_bench_decode(eng); return 0; }
+    if (do_bench_32k) { return run_bench_32k_multipole(eng, bench32k_file, dec_mode, (float)multipole_tol); }
     if (!niah_file.empty()) { run_niah_eval(eng, niah_file, dec_mode); return 0; }
 
     // Continual Sleep Consolidation Mode (Hobble Anchor-Replay + Soft-Barzakh Elastic Damping + 3-Layer Firewall!)

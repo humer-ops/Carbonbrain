@@ -1,0 +1,60 @@
+====================================================================================================
+CarbonHex V8 — Step 15 Marchenko-Pastur & Spectral SVD Peel Audit (Pure C++17 | 0% Python)
+  File: weights/carbon_hex_v8_rl1_122kb.chex8 | Params: 210051 | Packed Size: 122.27 KiB
+====================================================================================================
+  Tensor       |    Shape | s1/MP | Outl | r_eff | r_90% | r_95% |  Skew% | Spectral Class
+  -------------+----------+-------+------+-------+-------+-------+--------+------------------------
+  stem_e.w     |  64x120  |  1.23 |    3 |  40.5 | 35/64 | 43/64 |   0.0% | FULL-RANK CORE
+  stem_o.w     |  64x104  |  1.10 |    2 |  41.2 | 36/64 | 43/64 |   0.0% | FULL-RANK CORE
+  pde.pw_e     |  64x64   |  1.18 |    3 |  34.3 | 31/64 | 37/64 |  48.3% | FULL-RANK CORE
+  pde.pw_o     |  64x64   |  1.06 |    2 |  36.5 | 32/64 | 38/64 |  47.8% | FULL-RANK CORE
+  pde.wyi_e    |  34x64   |  1.24 |    1 |  22.7 | 21/34 | 25/34 |   0.0% | FULL-RANK CORE
+  pde.wyi_o    |  16x64   |  1.11 |    1 |  12.5 | 12/16 | 14/16 |   0.0% | FULL-RANK CORE
+  pde.wyo_e    |  64x96   |  1.21 |    3 |  40.6 | 36/64 | 44/64 |   0.0% | FULL-RANK CORE
+  pde.wyo_o    |  64x48   |  1.20 |    2 |  28.0 | 25/48 | 31/48 |   0.0% | FULL-RANK CORE
+  pde.f1_e     |  64x64   |  1.01 |    1 |  36.8 | 31/64 | 38/64 |  50.4% | FULL-RANK CORE
+  pde.f1_o     |  64x64   |  1.03 |    1 |  38.1 | 33/64 | 39/64 |  50.3% | FULL-RANK CORE
+  pde.f2_e     |  64x32   |  1.11 |    1 |  22.3 | 20/32 | 24/32 |   0.0% | FULL-RANK CORE
+  pde.f2_o     |  64x32   |  1.11 |    2 |  22.1 | 20/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b0.dn_e      |  32x64   |  0.82 |    0 |  29.6 | 26/32 | 29/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b0.dn_o      |  32x64   |  0.77 |    0 |  29.9 | 26/32 | 29/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b0.c7_e      |  32x224  |  1.07 |    3 |  28.1 | 25/32 | 28/32 |   0.0% | FULL-RANK CORE
+  b0.c7_o      |  32x224  |  1.12 |    3 |  27.7 | 25/32 | 28/32 |   0.0% | FULL-RANK CORE
+  b0.up_e      |  64x32   |  1.15 |    2 |  22.0 | 20/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b0.up_o      |  64x32   |  0.98 |    0 |  24.5 | 22/32 | 25/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b0.f1_e      |  64x64   |  0.96 |    0 |  38.1 | 32/64 | 38/64 |  48.8% | MP-BULK (PRNG CANDIDATE)
+  b0.f1_o      |  64x64   |  0.98 |    0 |  38.8 | 33/64 | 39/64 |  49.2% | MP-BULK (PRNG CANDIDATE)
+  b0.f2_e      |  64x32   |  1.07 |    2 |  22.6 | 21/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b0.f2_o      |  64x32   |  0.99 |    0 |  24.4 | 21/32 | 25/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b1.dn_e      |  32x64   |  0.86 |    0 |  29.3 | 26/32 | 29/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b1.dn_o      |  32x64   |  0.78 |    0 |  29.6 | 26/32 | 29/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b1.c7_e      |  32x224  |  1.08 |    2 |  28.2 | 25/32 | 28/32 |   0.0% | FULL-RANK CORE
+  b1.c7_o      |  32x224  |  1.12 |    3 |  27.6 | 25/32 | 28/32 |   0.0% | FULL-RANK CORE
+  b1.up_e      |  64x32   |  1.17 |    1 |  22.1 | 20/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b1.up_o      |  64x32   |  1.11 |    2 |  23.2 | 21/32 | 25/32 |   0.0% | FULL-RANK CORE
+  b1.qkv_e     |  96x64   |  1.22 |    3 |  39.8 | 35/64 | 43/64 |   0.0% | FULL-RANK CORE
+  b1.qkv_o     |  96x64   |  1.13 |    2 |  42.1 | 37/64 | 44/64 |   0.0% | FULL-RANK CORE
+  b1.ao_e      |  64x32   |  1.08 |    1 |  23.1 | 21/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b1.ao_o      |  64x32   |  1.08 |    2 |  22.3 | 20/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b1.f1_e      |  64x64   |  0.97 |    0 |  38.6 | 33/64 | 39/64 |  49.5% | MP-BULK (PRNG CANDIDATE)
+  b1.f1_o      |  64x64   |  0.93 |    0 |  39.5 | 34/64 | 40/64 |  46.6% | MP-BULK (PRNG CANDIDATE)
+  b1.f2_e      |  64x32   |  1.04 |    1 |  23.1 | 20/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b1.f2_o      |  64x32   |  1.19 |    1 |  22.6 | 21/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b2.dn_e      |  32x64   |  0.82 |    0 |  29.8 | 26/32 | 29/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b2.dn_o      |  32x64   |  0.76 |    0 |  30.0 | 26/32 | 29/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b2.c7_e      |  32x224  |  1.11 |    2 |  28.1 | 25/32 | 28/32 |   0.0% | FULL-RANK CORE
+  b2.c7_o      |  32x224  |  1.04 |    2 |  28.7 | 25/32 | 28/32 |   0.0% | FULL-RANK CORE
+  b2.up_e      |  64x32   |  1.05 |    1 |  23.1 | 21/32 | 24/32 |   0.0% | FULL-RANK CORE
+  b2.up_o      |  64x32   |  1.06 |    2 |  23.9 | 21/32 | 25/32 |   0.0% | FULL-RANK CORE
+  b2.f1_e      |  64x64   |  0.99 |    0 |  38.5 | 33/64 | 39/64 |  47.6% | MP-BULK (PRNG CANDIDATE)
+  b2.f1_o      |  64x64   |  0.94 |    0 |  38.6 | 33/64 | 39/64 |  50.0% | MP-BULK (PRNG CANDIDATE)
+  b2.f2_e      |  64x32   |  1.00 |    0 |  24.1 | 21/32 | 25/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  b2.f2_o      |  64x32   |  0.96 |    0 |  24.7 | 22/32 | 25/32 |   0.0% | MP-BULK (PRNG CANDIDATE)
+  pol1.w       |  32x448  |  1.43 |    4 |  26.7 | 24/32 | 27/32 |   0.0% | FULL-RANK CORE
+  val1.w       |  24x520  |  1.69 |    3 |  18.1 | 18/24 | 21/24 |   0.0% | FULL-RANK CORE
+  val2.w       |  24x24   |  1.50 |    2 |   7.6 |  8/24 | 10/24 |  46.0% | LOW-RANK SVD COMPRESSIBLE
+----------------------------------------------------------------------------------------------------
+  2D Matrices Audited: 49 (195456 params = 107.37 KiB NF4)
+  MP-Bulk PRNG Candidates  : 16 matrices (45056 params = 24.75 KiB NF4)
+  Low-Rank SVD Compressible:  1 matrices | Savings @95% energy: 1.39 KiB | @90% energy: 8.26 KiB
+====================================================================================================

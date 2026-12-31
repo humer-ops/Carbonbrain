@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+carbon
+*.pt
+*.pth
+*.gguf
+*.safetensors
+*.carbonmem
+!weights/*.carbon
+.DS_Store
+*.swp

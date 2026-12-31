@@ -1,0 +1,81 @@
+{
+  "model": "CarbonHex-V8-RL1",
+  "size_kib": 122.27,
+  "weights": "weights/carbon_hex_v8_rl1_122kb.chex8",
+  "main_fair50_64g_200ms_vs_s7_1t": {
+    "match": "MAIN EVENT fair50 (64g, 200 ms/mv): CarbonHex-V8-RL1-122KB vs FULL HexODE-S7-124KB (CPU 1T, 3167 Elo)",
+    "games": 64,
+    "carbon_wins": 38,
+    "carbon_black_wins": 20,
+    "carbon_white_wins": 18,
+    "win_pct": 59.38,
+    "wilson_95_ci": [
+      47.1,
+      70.5
+    ],
+    "delta_elo": 65.9,
+    "carbon_ms_per_mv": 144.45,
+    "hexode_ms_per_mv": 129.99,
+    "carbon_nps": 6442.4,
+    "hexode_nps": 0.1,
+    "cirno_verifier_pass": true,
+    "csv": "benchmarks/v8_rl1_fair50_64g_vs_s7_1t.csv"
+  },
+  "unseen_16g_200ms_vs_s7_1t": {
+    "match": "UNSEEN OUT-OF-BOOK (16g, 200 ms/mv): CarbonHex-V8-RL1-122KB vs FULL HexODE-S7-124KB (CPU 1T)",
+    "games": 16,
+    "carbon_wins": 8,
+    "carbon_black_wins": 3,
+    "carbon_white_wins": 5,
+    "win_pct": 50.0,
+    "wilson_95_ci": [
+      28.0,
+      72.0
+    ],
+    "delta_elo": -0.0,
+    "carbon_ms_per_mv": 153.93,
+    "hexode_ms_per_mv": 135.14,
+    "carbon_nps": 6350.8,
+    "hexode_nps": 0.1,
+    "cirno_verifier_pass": true,
+    "csv": "benchmarks/v8_rl1_unseen_16g_vs_s7_1t.csv"
+  },
+  "bonus_fair50_16g_200ms_vs_s7_4t": {
+    "match": "BONUS 4-THREAD (16g, 200 ms/mv): CarbonHex-V8-RL1-122KB vs FULL HexODE-S7-124KB (CPU 4T)",
+    "games": 16,
+    "carbon_wins": 5,
+    "carbon_black_wins": 3,
+    "carbon_white_wins": 2,
+    "win_pct": 31.25,
+    "wilson_95_ci": [
+      14.2,
+      55.6
+    ],
+    "delta_elo": -137.0,
+    "carbon_ms_per_mv": 151.66,
+    "hexode_ms_per_mv": 126.6,
+    "carbon_nps": 6425.6,
+    "hexode_nps": 0.1,
+    "cirno_verifier_pass": true,
+    "csv": "benchmarks/v8_rl1_fair50_16g_vs_s7_4t.csv"
+  },
+  "eqsims_16g_160_vs_s7": {
+    "match": "EQUAL-SIMS AUDIT (16g, 160 vs 160 sims): CarbonHex-V8-RL1-122KB vs FULL HexODE-S7-124KB",
+    "games": 16,
+    "carbon_wins": 2,
+    "carbon_black_wins": 1,
+    "carbon_white_wins": 1,
+    "win_pct": 12.5,
+    "wilson_95_ci": [
+      3.5,
+      36.0
+    ],
+    "delta_elo": -338.0,
+    "carbon_ms_per_mv": 22.61,
+    "hexode_ms_per_mv": 109.69,
+    "carbon_nps": 5406.6,
+    "hexode_nps": 0.0,
+    "cirno_verifier_pass": true,
+    "csv": "benchmarks/v8_rl1_eqsims160_16g_vs_s7.csv"
+  }
+}

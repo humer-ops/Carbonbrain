@@ -1,0 +1,20 @@
+# Classical Physics: Newton's Three Laws of Motion
+Isaac Newton formulated three fundamental laws that govern classical motion and forces.
+Newton's First Law (Law of Inertia): An object at rest stays at rest, and an object in motion keeps moving at constant velocity in a straight line, unless acted on by a net external force.
+Newton's Second Law (F = m * a): The net force acting on an object equals its mass multiplied by its acceleration (F = m * a). Pushing harder creates greater acceleration, while greater mass resists acceleration more.
+Newton's Third Law (Action and Reaction): For every action force, there is an equal and opposite reaction force. When a rocket expels hot gas backward, the gas pushes the rocket forward with equal force.
+
+# Classical Physics: Motion, Speed, Velocity, and Acceleration
+Speed measures how fast an object covers distance: speed = distance / time. Velocity combines speed with a specific direction, such as 20 meters per second north. Acceleration measures how rapidly velocity changes over time: acceleration = (final velocity - initial velocity) / time. Turning a corner at steady speed is still acceleration because the direction of velocity changes.
+
+# Classical Physics: Gravity, Mass, Weight, and Orbits
+Mass is the amount of matter inside an object (measured in kilograms) and remains identical everywhere in the universe. Weight is the gravitational pull acting on that mass (Weight = m * g). On Earth, gravitational acceleration g is about 9.8 meters per second squared, whereas on the Moon gravity is about one-sixth as strong. Newton's Law of Universal Gravitation states F = G * m1 * m2 / r^2: gravity increases with mass and weakens with the square of distance. Satellites and astronauts stay in orbit because they continuously fall toward Earth while moving sideways fast enough that Earth curves away underneath them.
+
+# Classical Physics: Energy, Work, Power, and Conservation
+Work happens when a force moves an object through a distance (Work = Force * Distance), measured in Joules. Power is the rate of doing work (Power = Work / Time), measured in Watts. Kinetic energy is the energy of motion: KE = 0.5 * m * v^2, so doubling speed quadruples kinetic energy. Gravitational potential energy is stored energy due to height: PE = m * g * h. The Law of Conservation of Energy states that energy cannot be created or destroyed; it only transforms from one form to another.
+
+# Classical Physics: Thermodynamics, Heat, and Entropy
+Temperature measures the average random kinetic energy of atoms and molecules inside a material. Heat flows spontaneously from warmer objects to cooler objects through conduction (direct contact), convection (moving fluids), or radiation (electromagnetic waves). The First Law of Thermodynamics expresses conservation of energy. The Second Law of Thermodynamics states that total entropy (disorder) in an isolated system never decreases, explaining why heat flows from hot to cold and why no heat engine can be 100 percent efficient.
+
+# Classical Physics: Waves, Light, Electricity, and Magnetism
+A wave transfers energy from one place to another without permanently transporting matter. Sound is a mechanical pressure wave that travels at about 343 meters per second in air and cannot cross empty space. Light is an electromagnetic wave traveling at about 300,000 kilometers per second in vacuum. In electric circuits, Ohm's Law relates voltage (V), current (I), and resistance (R): V = I * R. Moving electric charges generate magnetic fields, and changing magnetic fields induce electric currents (Faraday's Law), unified by Maxwell's equations.

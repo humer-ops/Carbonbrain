@@ -1,0 +1,5 @@
+# Computing and AI: How CarbonBrain Works
+CarbonBrain is a local pure C++ and CUDA neural language architecture built to run directly on consumer GPUs without Python or PyTorch. CarbonBrain v6-QSpin combines a Stride-4 byte front-end (no external tokenizer), complex Quantum-Spinor Householder-WY layers with Larmor phase precession, hybrid Gilbert-damped Loxo-Rel sparse attention for exact long-range recall, Muon/MP-2S orthogonalized matrix training, and modular zero-forgetting Skill Chips plus a local Book Vault so it can learn new domains continuously and say "I don't know" instead of hallucinating.
+
+# Computing and AI: Bits, Memory, GPUs, and Neural Networks
+Computers store all information as binary bits (0 and 1), grouped into 8-bit bytes representing 256 values. A GPU contains thousands of parallel compute cores and fast on-chip SRAM/L2 cache built for high-speed matrix multiplications. Neural networks learn by predicting the next byte or token, measuring prediction error with cross-entropy loss, computing exact gradients through backpropagation, and updating numerical weights to lower error over time.

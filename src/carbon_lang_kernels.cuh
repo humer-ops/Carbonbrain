@@ -650,7 +650,7 @@ __global__ void k_ce_loss_bwd(
     const uint8_t* __restrict__ tgt,  // [M]
     float* __restrict__ dlogits,      // [M, 256]
     float* __restrict__ loss_sum,     // [1]
-    int M, float inv_M)
+    int M, float inv_M, float grad_scale = -1.0f)
 {
     int m = blockIdx.x;
     if (m >= M) return;
@@ -681,7 +681,8 @@ __global__ void k_ce_loss_bwd(
 
     float p = e * sinv;
     int y = (int)tgt[m];
-    if (dlogits) dlogits[(size_t)m * 256 + tid] = (p - ((tid == y) ? 1.0f : 0.0f)) * inv_M;
+    float gs = (grad_scale > 0.0f) ? grad_scale : inv_M;
+    if (dlogits) dlogits[(size_t)m * 256 + tid] = (p - ((tid == y) ? 1.0f : 0.0f)) * gs;
     if (loss_sum && tid == y) atomicAdd(loss_sum, -logf(fmaxf(p, 1e-12f)) * inv_M);
 }
 

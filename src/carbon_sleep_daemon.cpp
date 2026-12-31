@@ -22,7 +22,7 @@
 //   --rollback-prev --vault <dir>
 //
 // Compile:
-//   g++ -O3 -std=c++17 -Wall -Wextra build/carbon_sleep_daemon.cpp -o build/carbon_sleep_daemon
+//   g++ -O3 -std=c++17 -Wall -Wextra carbon_product/core/carbon_sleep_daemon.cpp -o carbon_product/core/carbon_sleep_daemon
 // =============================================================================
 #include <algorithm>
 #include <chrono>
@@ -230,23 +230,37 @@ static int read_active_gen(const fs::path& vault) {
     return g;
 }
 
+static void copy_file_bytes(const fs::path& src, const fs::path& dst) {
+    std::ifstream in(src, std::ios::binary);
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    if (!in || !out) {
+        std::fprintf(stderr, "Failed to copy %s -> %s\n", src.c_str(), dst.c_str());
+        std::exit(1);
+    }
+    out << in.rdbuf();
+}
+
 static bool set_active_gen(const fs::path& vault, int gen) {
     fs::path snap = vault / "snapshots" / gen_filename(gen);
     if (!fs::exists(snap)) {
         std::fprintf(stderr, "Snapshot not found: %s\n", snap.c_str());
         return false;
     }
-    // Atomic update of active_gen.txt & current.cb4 symlink
+    // Atomic update of active_gen.txt & current.cb4 (copy fallback for NTFS/drvfs!)
     fs::path tmp_link = vault / "current.cb4.tmp";
     fs::path cur_link = vault / "current.cb4";
     std::error_code ec;
     fs::remove(tmp_link, ec);
     fs::create_symlink(fs::path("snapshots") / gen_filename(gen), tmp_link, ec);
     if (ec) {
-        // Fallback to atomic copy if filesystem does not support symlinks
-        fs::copy_file(snap, tmp_link, fs::copy_options::overwrite_existing);
+        copy_file_bytes(snap, tmp_link);
     }
-    fs::rename(tmp_link, cur_link);
+    fs::rename(tmp_link, cur_link, ec);
+    if (ec) {
+        fs::remove(cur_link, ec);
+        copy_file_bytes(snap, cur_link);
+        fs::remove(tmp_link, ec);
+    }
     std::ofstream af(vault / "active_gen.txt");
     af << gen << "\n";
     return true;
@@ -361,8 +375,8 @@ int main(int argc, char** argv) {
     bool do_init = false, do_once = false, do_daemon = false, do_status = false, do_rb_prev = false, spawn_chip = true;
     int rb_gen = -1, interval_sec = 3600, steps = 180, batch = 16, seq = 256;
     double lr = 2.0e-3;
-    std::string vault_dir = "build/cb4_vault";
-    std::string lang_bin  = "build/carbon_lang_cuda";
+    std::string vault_dir = "carbon_product/core/cb4_vault";
+    std::string lang_bin  = "carbon_product/core/carbon_lang_cuda";
     std::string init_base, anchor_src;
 
     for (int i = 1; i < argc; ++i) {
@@ -397,9 +411,9 @@ int main(int argc, char** argv) {
         fs::create_directories(vault / "cleaned");
         fs::create_directories(vault / "archive");
         fs::create_directories(vault / "quarantine");
-        fs::copy_file(anchor_src, vault / "anchor.txt", fs::copy_options::overwrite_existing);
+        copy_file_bytes(anchor_src, vault / "anchor.txt");
         fs::path g0 = vault / "snapshots" / gen_filename(0);
-        fs::copy_file(init_base, g0, fs::copy_options::overwrite_existing);
+        copy_file_bytes(init_base, g0);
         std::string h0 = sha256_file(g0);
         set_active_gen(vault, 0);
         fs::remove(vault / "vault_ledger.csv");
@@ -457,8 +471,10 @@ int main(int argc, char** argv) {
     if (do_daemon) {
         std::printf("CarbonBrain 24/7 Snapshot Sleep Daemon started (vault=%s | interval=%ds | mode=%s)\n",
                     vault.c_str(), interval_sec, spawn_chip ? "Growable-Skill-Chip" : "Barzakh-Core");
+        std::fflush(stdout);
         while (true) {
             process_inbox_once(vault, lang_bin, spawn_chip, steps, lr, batch, seq);
+            std::fflush(stdout);
             std::this_thread::sleep_for(std::chrono::seconds(interval_sec));
         }
     }

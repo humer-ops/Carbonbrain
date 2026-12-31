@@ -19,7 +19,7 @@
 //   --prompt "..." / --chat / --bench          : O(1)-memory bare-metal GPU generation
 //
 // Compile (RTX 5050 / sm_89+ PTX forward-compatible):
-//   nvcc -O3 -std=c++17 -arch=compute_89 -code=compute_89 -Xcompiler -Wall,-Wextra,-O3 src/carbon_lang_cuda.cu -o src/carbon_lang_cuda
+//   nvcc -O3 -std=c++17 -arch=compute_89 -code=compute_89 -Xcompiler -Wall,-Wextra,-O3 carbon_product/core/carbon_lang_cuda.cu -o carbon_product/core/carbon_lang_cuda
 // =============================================================================
 #include "carbon_lang_kernels.cuh"
 #include <algorithm>
@@ -137,6 +137,7 @@ struct CarbonLangEngine {
     float *d_w = nullptr, *d_w_snap = nullptr, *d_g = nullptr, *d_m = nullptr, *d_v = nullptr;
     uint8_t* d_decay = nullptr;
     int core_step = 0;
+    float last_loss_scale = 1.0f;
 
     // Active Modular Skill Chip GPU params + optimizer + Host bank of all chips!
     std::vector<SkillChipHost> chips;
@@ -342,16 +343,17 @@ struct CarbonLangEngine {
         cb4::linear_fwd(d_z, d_w + L.lm_w, d_w + L.lm_b, d_logits, M, VOCAB, D_MOD, false, use_tc, stream);
     }
 
-    float backward(int B, int T, bool train_core, bool train_chip, bool use_tc = true, bool read_loss = true) {
+    float backward(int B, int T, bool train_core, bool train_chip, bool use_tc = true, bool read_loss = true, float loss_scale = 1.0f) {
         int M = B * T;
         float inv_M = 1.0f / (float)M;
+        last_loss_scale = loss_scale;
         bool use_chip = (active_chip >= 0);
 
         if (train_core) CB4_CHECK(cudaMemsetAsync(d_g, 0, (size_t)L.total * 4, stream));
         if (train_chip) CB4_CHECK(cudaMemsetAsync(d_cg, 0, (size_t)CL.total * 4, stream));
         CB4_CHECK(cudaMemsetAsync(d_loss, 0, 4, stream));
 
-        cb4::k_ce_loss_bwd<<<M, 256, 0, stream>>>(d_logits, d_tgt, d_dlogits, d_loss, M, inv_M);
+        cb4::k_ce_loss_bwd<<<M, 256, 0, stream>>>(d_logits, d_tgt, d_dlogits, d_loss, M, inv_M, inv_M * loss_scale);
 
         if (train_core) {
             cb4::linear_bwd_dw(d_dlogits, d_z, d_g + L.lm_w, M, VOCAB, D_MOD, use_tc, stream);
@@ -453,14 +455,16 @@ struct CarbonLangEngine {
         float gsq = 0.0f;
         CB4_CHECK(cudaMemcpyAsync(&gsq, d_gnorm, 4, cudaMemcpyDeviceToHost, stream));
         CB4_CHECK(cudaStreamSynchronize(stream));
-        if (!std::isfinite(gsq) || gsq > 1e8f) return false; // Anti-corruption firewall!
+        if (!std::isfinite(gsq) || gsq > 1e14f) return false; // Anti-corruption firewall!
 
         if (is_core && barzakh_str > 0.0f && barzakh_rank > 0) {
             CB4_CHECK(cudaMemcpyAsync(d_w_snap, d_w, (size_t)L.total * 4, cudaMemcpyDeviceToDevice, stream));
         }
         st++;
-        float gn = std::sqrt(gsq);
-        float gs = (gn > clip && gn > 1e-9f) ? (clip / gn) : 1.0f;
+        float inv_ls = 1.0f / std::max(1.0f, last_loss_scale);
+        float gn = std::sqrt(gsq) * inv_ls;
+        if (!std::isfinite(gn) || gn > 1e4f) return false;
+        float gs = inv_ls * ((gn > clip && gn > 1e-9f) ? (clip / gn) : 1.0f);
         float b1 = 0.9f, b2 = 0.999f;
         float bc1 = 1.0f - std::pow(b1, (float)st);
         float bc2 = 1.0f - std::pow(b2, (float)st);
@@ -876,10 +880,10 @@ static int run_grad_check() {
 }
 
 int main(int argc, char** argv) {
-    bool do_grad = false, do_bench = false, do_chat = false, core_sleep = false;
-    std::string train_file, sleep_file, anchor_file, eval_file, weights_in, weights_out, spawn_name, prompt_str;
-    int steps = 600, batch = 16, seq = 256, gen_len = 240;
-    double lr_max = 1.8e-3, temp = 0.75;
+    bool do_grad = false, do_bench = false, do_chat = false, do_info = false, core_sleep = false;
+    std::string train_file, sleep_file, anchor_file, eval_file, weights_in, weights_out, spawn_name, prompt_str, reply_str;
+    int steps = 600, batch = 16, seq = 256, gen_len = 240, seed = -1;
+    double lr_max = 1.8e-3, temp = 0.60, top_p = 0.85;
     float barzakh_str = 0.85f;
 
     for (int i = 1; i < argc; ++i) {
@@ -887,6 +891,7 @@ int main(int argc, char** argv) {
         if (a == "--grad-check") do_grad = true;
         else if (a == "--bench") do_bench = true;
         else if (a == "--chat") do_chat = true;
+        else if (a == "--info") do_info = true;
         else if (a == "--core-sleep") core_sleep = true;
         else if (a == "--train" && i + 1 < argc) train_file = argv[++i];
         else if (a == "--sleep" && i + 1 < argc) sleep_file = argv[++i];
@@ -896,12 +901,15 @@ int main(int argc, char** argv) {
         else if (a == "--out" && i + 1 < argc) weights_out = argv[++i];
         else if (a == "--spawn-chip" && i + 1 < argc) spawn_name = argv[++i];
         else if (a == "--prompt" && i + 1 < argc) prompt_str = argv[++i];
+        else if (a == "--reply" && i + 1 < argc) reply_str = argv[++i];
         else if (a == "--steps" && i + 1 < argc) steps = std::stoi(argv[++i]);
         else if (a == "--batch" && i + 1 < argc) batch = std::stoi(argv[++i]);
         else if (a == "--seq" && i + 1 < argc) seq = std::stoi(argv[++i]);
         else if (a == "--lr" && i + 1 < argc) lr_max = std::stod(argv[++i]);
         else if (a == "--gen" && i + 1 < argc) gen_len = std::stoi(argv[++i]);
         else if (a == "--temp" && i + 1 < argc) temp = std::stod(argv[++i]);
+        else if (a == "--top-p" && i + 1 < argc) top_p = std::stod(argv[++i]);
+        else if (a == "--seed" && i + 1 < argc) seed = std::stoi(argv[++i]);
         else if (a == "--barzakh" && i + 1 < argc) barzakh_str = std::stof(argv[++i]);
     }
 
@@ -916,6 +924,17 @@ int main(int argc, char** argv) {
         }
         std::printf("Loaded CB4L %s (Core=%.2f MB, Chips=%zu)\n",
                     weights_in.c_str(), eng.L.total * 2.0 / 1048576.0, eng.chips.size());
+    }
+
+    if (do_info) {
+        std::printf("CarbonBrain v4-Lang Model Info:\n");
+        std::printf("  Core Trunk : %d params (%.2f MB FP16) | D=%d F=%d H=%d L=%d\n",
+                    eng.L.total, eng.L.total * 2.0 / 1048576.0, D_MOD, FFN_HID, N_HEADS, N_LAYERS);
+        std::printf("  Skill Chips: %zu (%.2f MB FP16 each)\n", eng.chips.size(), eng.CL.total * 2.0 / 1048576.0);
+        for (size_t i = 0; i < eng.chips.size(); ++i) {
+            std::printf("    Chip #%zu: %-28s | frozen=%d\n", i, eng.chips[i].name, (int)eng.chips[i].frozen);
+        }
+        return 0;
     }
 
     if (!spawn_name.empty()) {
@@ -948,9 +967,11 @@ int main(int argc, char** argv) {
         auto t0 = std::chrono::steady_clock::now();
         double val0 = eng.eval_bpc(va, std::min(batch, 8), seq, 8);
         double best_val = val0;
+        if (!weights_out.empty()) eng.save_cb4(weights_out);
         std::printf("  Step 0000/%04d | Val BPC = %.4f (init)\n", steps, val0);
         std::fflush(stdout);
 
+        double lr_scale = 1.0;
         for (int st = 1; st <= steps; ++st) {
             for (int b = 0; b < batch; ++b) {
                 size_t pos = rng() % (tr.size() - seq - 1);
@@ -960,22 +981,33 @@ int main(int argc, char** argv) {
             CB4_CHECK(cudaMemcpyAsync(eng.d_in, hi.data(), M, cudaMemcpyHostToDevice, eng.stream));
             CB4_CHECK(cudaMemcpyAsync(eng.d_tgt, ht.data(), M, cudaMemcpyHostToDevice, eng.stream));
             eng.forward(batch, seq, true);
-            bool log_it = (st % std::max(1, steps / 10) == 0 || st == steps);
-            float lv = eng.backward(batch, seq, true, false, true, log_it);
-            float cur_lr = (float)wsd_lr(st, steps, lr_max, 1e-4);
-            eng.step_opt(true, cur_lr, 1e-2f, 1.0f, 0.0f);
+            int log_every = std::max(1, std::min(150, steps / 10));
+            bool log_it = (st % log_every == 0 || st == steps);
+            float lv = eng.backward(batch, seq, true, false, true, log_it, 1024.0f);
+            float cur_lr = (float)(wsd_lr(st, steps, lr_max, std::min(lr_max * 0.1, 8e-5)) * lr_scale);
+            eng.step_opt(true, cur_lr, 1e-2f, 0.5f, 0.0f);
             if (log_it) {
                 double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 double vbpc = eng.eval_bpc(va, std::min(batch, 8), seq, 8);
                 bool saved_best = false;
-                if (vbpc < best_val && !weights_out.empty()) {
+                bool rolled_back = false;
+                if (std::isfinite(vbpc) && vbpc < best_val && !weights_out.empty()) {
                     best_val = vbpc;
                     eng.save_cb4(weights_out);
                     saved_best = true;
+                } else if ((!std::isfinite(vbpc) || vbpc > best_val + 0.35) && !weights_out.empty()) {
+                    // Automatic spike guard: restore best checkpoint, clear Adam state, halve LR!
+                    eng.load_cb4(weights_out);
+                    CB4_CHECK(cudaMemset(eng.d_m, 0, (size_t)eng.L.total * 4));
+                    CB4_CHECK(cudaMemset(eng.d_v, 0, (size_t)eng.L.total * 4));
+                    eng.core_step = 0;
+                    lr_scale *= 0.5;
+                    rolled_back = true;
                 }
-                std::printf("  Step %04d/%04d (%5.1fs | %6.0f tok/s | lr=%.2e) | Train BPC=%.4f | Val BPC=%.4f%s\n",
+                std::printf("  Step %04d/%04d (%5.1fs | %6.0f tok/s | lr=%.2e) | Train BPC=%.4f | Val BPC=%.4f%s%s\n",
                             st, steps, sec, (double)st * M / sec, cur_lr, lv / 0.69314718, vbpc,
-                            saved_best ? " [BEST SAVED]" : "");
+                            saved_best ? " [BEST SAVED]" : "",
+                            rolled_back ? " [SPIKE GUARD ROLLBACK -> LR/2]" : "");
                 std::fflush(stdout);
             }
         }
@@ -1027,7 +1059,7 @@ int main(int argc, char** argv) {
             CB4_CHECK(cudaMemcpyAsync(eng.d_tgt, ht.data(), M, cudaMemcpyHostToDevice, eng.stream));
             eng.forward(batch, seq, true);
             bool log_it = (st % std::max(1, steps / 5) == 0 || st == steps);
-            float lv = eng.backward(batch, seq, !train_chip_mode, train_chip_mode, true, log_it);
+            float lv = eng.backward(batch, seq, !train_chip_mode, train_chip_mode, true, log_it, 1024.0f);
             float cur_lr = (float)wsd_lr(st, steps, lr_max, lr_max * 0.1);
             eng.step_opt(!train_chip_mode, cur_lr, 5e-3f, 1.0f, train_chip_mode ? 0.0f : barzakh_str);
             if (log_it) {
@@ -1084,58 +1116,126 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // Fix chat_step_byte rolling conv buffer shift helper note: let's benchmark & generate cleanly!
-    if (do_bench || !prompt_str.empty() || do_chat) {
-        auto generate = [&](const std::string& ptxt) {
+    // Bare-metal O(1)-VRAM generation (--bench / --prompt / --reply / --chat) with Top-P sampling!
+    if (do_bench || !prompt_str.empty() || !reply_str.empty() || do_chat) {
+        std::mt19937 rng(seed >= 0 ? (uint32_t)seed : std::random_device{}());
+
+        auto sample_top_p = [&](const float logits[VOCAB]) -> uint8_t {
+            float mx = -1e30f;
+            for (int v = 0; v < VOCAB; ++v) mx = std::max(mx, logits[v]);
+            struct Cand { uint8_t id; double p; };
+            Cand cands[VOCAB];
+            double sum = 0.0;
+            double inv_t = 1.0 / std::max(0.05, temp);
+            for (int v = 0; v < VOCAB; ++v) {
+                double p = std::exp((logits[v] - mx) * inv_t);
+                cands[v] = {(uint8_t)v, p};
+                sum += p;
+            }
+            for (int v = 0; v < VOCAB; ++v) cands[v].p /= sum;
+            std::sort(cands, cands + VOCAB, [](const Cand& a, const Cand& b) { return a.p > b.p; });
+            double keep = 0.0;
+            int cut = 0;
+            for (; cut < VOCAB; ++cut) {
+                keep += cands[cut].p;
+                if (keep >= top_p && cut >= 0) { ++cut; break; }
+            }
+            std::uniform_real_distribution<double> ud(0.0, keep);
+            double r = ud(rng), acc = 0.0;
+            for (int i = 0; i < cut; ++i) {
+                acc += cands[i].p;
+                if (acc >= r) return cands[i].id;
+            }
+            return cands[0].id;
+        };
+
+        auto generate = [&](const std::string& ptxt, bool reset_state, bool stop_at_turn, bool echo_prompt, const std::string& route_txt = "") {
             std::vector<uint8_t> pb(ptxt.begin(), ptxt.end());
-            if (!eng.chips.empty() && pb.size() >= 16) {
+            const std::string& rsrc = route_txt.empty() ? ptxt : route_txt;
+            std::vector<uint8_t> rb(rsrc.begin(), rsrc.end());
+            if (!eng.chips.empty() && rb.size() >= 18) {
                 float sim = 0.0f;
-                int rc = eng.route_chip(pb, &sim);
-                if (rc >= 0) {
+                int rc = eng.route_chip(rb, &sim);
+                if (rc >= 0 && sim >= 0.68f) {
                     eng.load_chip_to_gpu(rc);
                     std::printf("[Faraid Router -> Chip #%d '%s' cos=%.3f]\n", rc, eng.chips[rc].name, sim);
+                } else {
+                    eng.active_chip = -1;
                 }
+            } else {
+                eng.active_chip = -1;
             }
-            eng.chat_reset();
+            if (reset_state) eng.chat_reset();
             float logits[VOCAB];
             auto t0 = std::chrono::steady_clock::now();
             if (pb.empty()) pb.push_back((uint8_t)'\n');
             for (size_t i = 0; i + 1 < pb.size(); ++i) eng.chat_step_byte(pb[i], nullptr);
             uint8_t cur = pb.back();
-            std::mt19937 rng(42);
-            std::printf("%s", ptxt.c_str());
+            if (echo_prompt) std::printf("%s", ptxt.c_str());
+            std::string out_buf;
+            int emitted = 0;
+            bool ended_with_user_prefix = false;
             for (int i = 0; i < gen_len; ++i) {
                 eng.chat_step_byte(cur, logits);
-                float mx = -1e30f;
-                for (int v = 0; v < VOCAB; ++v) mx = std::max(mx, logits[v]);
-                double sum = 0.0, probs[VOCAB];
-                for (int v = 0; v < VOCAB; ++v) {
-                    probs[v] = std::exp((logits[v] - mx) / std::max(0.05, temp));
-                    sum += probs[v];
-                }
-                std::uniform_real_distribution<double> ud(0.0, sum);
-                double r = ud(rng), acc = 0.0;
-                uint8_t nxt = 32;
-                for (int v = 0; v < VOCAB; ++v) { acc += probs[v]; if (acc >= r) { nxt = (uint8_t)v; break; } }
+                uint8_t nxt = sample_top_p(logits);
                 cur = nxt;
-                std::putchar((char)cur);
-                std::fflush(stdout);
+                out_buf.push_back((char)cur);
+                emitted++;
+                if (stop_at_turn) {
+                    if (out_buf.size() >= 6 && out_buf.compare(out_buf.size() - 6, 6, "\nUser:") == 0) {
+                        out_buf.resize(out_buf.size() - 6);
+                        ended_with_user_prefix = true;
+                        break;
+                    }
+                    if (out_buf.size() >= 2 && out_buf[out_buf.size() - 1] == '\n' && out_buf[out_buf.size() - 2] == '\n') {
+                        out_buf.resize(out_buf.size() - 2);
+                        break;
+                    }
+                }
             }
+            if (stop_at_turn) {
+                while (!out_buf.empty() && (out_buf.back() == '\n' || out_buf.back() == '\r')) out_buf.pop_back();
+                std::printf("%s", out_buf.c_str());
+            } else {
+                std::printf("%s", out_buf.c_str());
+            }
+            std::fflush(stdout);
             double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            std::printf("\n  [%d bytes | %.1f ms | %.0f bytes/sec | O(1) VRAM | 0%% PyTorch]\n",
-                        (int)pb.size() + gen_len, sec * 1000.0, (pb.size() + gen_len) / sec);
+            std::printf("\n  [%d B | %.1f ms | %.0f B/s | O(1) VRAM | 0%% PyTorch]\n",
+                        emitted, sec * 1000.0, (pb.size() + emitted) / std::max(1e-6, sec));
+            return ended_with_user_prefix;
         };
+
         if (do_bench) {
-            generate("The geometry of ");
+            generate("The geometry of ", true, false, true);
         } else if (!prompt_str.empty()) {
-            generate(prompt_str);
+            generate(prompt_str, true, false, true);
+        } else if (!reply_str.empty()) {
+            std::printf("User> %s\nCarbon> ", reply_str.c_str());
+            generate("User: " + reply_str + "\nCarbon: ", true, true, false, reply_str);
         } else {
             std::string line;
-            std::printf("CarbonBrain v4-Lang Bare-Metal GPU Chat (0%% PyTorch). Type 'quit' to exit.\n");
+            eng.chat_reset();
+            std::printf("CarbonBrain v4-Lang Bare-Metal GPU Chat (0%% PyTorch). Commands: /reset, /chips, quit\n");
+            bool first_turn = true;
+            bool prev_had_user_prefix = false;
             while (true) {
                 std::printf("\nYou> "); std::fflush(stdout);
                 if (!std::getline(std::cin, line) || line == "quit") break;
-                generate(line + "\n");
+                if (line == "/reset") { eng.chat_reset(); first_turn = true; prev_had_user_prefix = false; std::printf("[Conversation state reset]\n"); continue; }
+                if (line == "/chips") {
+                    std::printf("[Loaded Skill Chips: %zu]\n", eng.chips.size());
+                    for (size_t i = 0; i < eng.chips.size(); ++i)
+                        std::printf("  #%zu %s (frozen=%d)\n", i, eng.chips[i].name, (int)eng.chips[i].frozen);
+                    continue;
+                }
+                std::printf("Carbon> ");
+                std::string turn;
+                if (first_turn) turn = "User: " + line + "\nCarbon: ";
+                else if (prev_had_user_prefix) turn = ": " + line + "\nCarbon: ";
+                else turn = "\nUser: " + line + "\nCarbon: ";
+                prev_had_user_prefix = generate(turn, false, true, false, line);
+                first_turn = false;
             }
         }
     }

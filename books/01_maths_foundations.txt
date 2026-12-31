@@ -1,0 +1,11 @@
+# Mathematics: Arithmetic, Fractions, and Percentages
+Arithmetic combines numbers using addition, subtraction, multiplication, and division. Fractions represent parts of a whole (numerator over denominator), and percentages express ratios out of 100 (for example, 25 percent equals 1/4 or 0.25). Order of operations (PEMDAS/BODMAS) evaluates parentheses first, then exponents, then multiplication and division left to right, and finally addition and subtraction.
+
+# Mathematics: Algebra and Linear Equations
+Algebra uses symbols like x and y to stand for unknown numbers so we can express general relationships. To solve a linear equation such as 3x + 7 = 22, apply the same operation to both sides: subtract 7 to get 3x = 15, then divide by 3 to get x = 5. A linear function y = m*x + b describes a straight line with slope m and y-intercept b.
+
+# Mathematics: Vectors, Matrices, and Linear Algebra
+A vector is an ordered list of numbers representing both magnitude and direction in space. The dot product of two vectors a and b measures how strongly they align: a . b = sum(a_i * b_i) = |a| |b| cos(theta). Two vectors are orthogonal (perpendicular) when their dot product is zero. A matrix transforms vectors through linear combinations, and an orthogonal matrix preserves lengths and angles (Q^T Q = I). Eigenvalues and eigenvectors reveal special directions that a matrix only stretches or flips without rotating.
+
+# Mathematics: Probability, Statistics, and Calculus
+Probability assigns a number between 0 (impossible) and 1 (certain) to how likely an event is. Bayes' Theorem updates belief based on new evidence: P(A|B) = P(B|A) * P(A) / P(B). In calculus, the derivative measures the instantaneous rate of change (slope of a curve), while the integral measures total accumulated area under a curve. The Fundamental Theorem of Calculus proves differentiation and integration are inverse operations.

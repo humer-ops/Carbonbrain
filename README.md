@@ -13,7 +13,8 @@ Licensed under **MIT + NO CLAUDE (`MITNC-1.0`)** — see [LICENSE](LICENSE).
 | **`CarbonBrain v6-QSpin` (`CB6Q`)** (`src/carbon_v6_cuda.cu`) | **`14.52M`** (`27.69 MiB` FP16 / `13.85 MiB` INT8) | Stride-4 UV Byte Front-End + **6 Quantum Spinor-WY layers** (16 complex Larmor phase precession planes/head + unitary Householder-WY + Gilbert damping, $O(1)$ VRAM) + **2 Hybrid `Loxo-Rel` + `Faraid` Spinor Attention layers** + **Pure-CUDA WMMA Tensor-Core `Muon / MP-2S` Polar Optimizer** + **Pure-C++ `Taqti'`/`Tarajim` Book-Vault + `Hifz` Grounding Verifier + `MukhtalifGate` Honest Abstention** | **`126/126` exact gradient pass** · `5.72e-06` CUDA-Graph parity · **`25,205 B/s` INT8 / `23,976 B/s` FP16** CellGraph (`7,890 B/s` FullChat) · **`95k–117k B/s`** WMMA Muon training (`-0.1835` BPC vs AdamW on unseen STEM Wikipedia; `1.1429` BPC STEM/Quantum Instruct) |
 | **`CarbonBrain v5-Lang` (`CB5L`)** (`src/carbon_v5_cuda.cu`) | **`12.18M`** (`23.22 MiB` FP16 / `11.61 MiB` INT8) | Stride-4 UV Byte Front-End + 8-Layer $O(1)$ Householder-WY + Causal 6-Pair Intra-Patch UV Scribe + Single-Submission CUDA Graph + Growable Skill Chips | **`45/45` exact gradient pass** · **`28,541 B/s` FP16 / `28,256 B/s` INT8** CellGraph (`7,816 B/s` FullChat) · **`1K → 32K` (`32×` OOD)** monotonic extrapolation (`1.2705 BPC`, constant $O(1)$ VRAM) |
 | **`CarbonBrain v4-Lang` (`CB4L`)** (`src/carbon_lang_cuda.cu`) | **`12.1M`** + `+0.94 MB` Chips | Stride-1 Byte Householder-WY + `1024×` Loss-Scaled WMMA Tensor Cores + `Barzakh` Nullspace Sleep + Modular Growable Skill Chips (`0.00%` forgetting) | **`36/36` exact gradient pass** · `1.0975` Val BPC English Core + zero-forgetting Maths/Computing/Physics Skill Chips |
-| **24/7 Snapshot Sleep Daemon** (`src/carbon_sleep_daemon.cpp`) | Native C++17 | Autonomous inbox watcher, immutable generation snapshots, SHA-256 ledger, 3-layer anti-corruption promotion gate & instant rollback | Zero core-regression promotions verified end-to-end |
+| **24/7 Snapshot Sleep Daemon** (`src/carbon_sleep_daemon.cpp`) | Native C++17 | Autonomous inbox watcher, immutable generation snapshots, SHA-256 ledger, 3-layer anti-corruption promotion gate & instant rollback | Zero core-regression promotions verified end-to-end (`gen_0000 → gen_0006`, `0.0000` anchor forgetting) |
+| **Legal Open-Knowledge Harvester** (`src/carbon_open_harvester.cpp`) | Native C++17 | Pulls strictly public-domain & open-access corpora (Project Gutenberg classics, arXiv `quant-ph`/`math-ph`/`cs.LG`, Wikipedia CC-BY-SA, PubMed OA) with provenance headers straight into `<vault>/books/` & `<vault>/inbox/` | `4.0 MB` verified open physics/quantum/math library harvested cleanly (`0%` Python) |
 
 ---
 
@@ -35,4 +36,7 @@ make
 
 # 4. Train from scratch with Pure-CUDA Tensor-Core Muon/MP-2S
 ./build/carbon_v6_cuda --opt muon --train your_corpus.txt --steps 1500 --batch 24 --patches 256 --out my_model.cb6
+
+# 5. Harvest legal public-domain & open-access books/papers into your vault
+./build/carbon_open_harvester --vault ./carbon_vault --gutenberg-limit 8
 ```

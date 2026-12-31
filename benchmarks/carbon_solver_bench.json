@@ -1,0 +1,32 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "soundness_gate": {"passed": 24, "total": 24, "false_unsat": 0},
+  "portfolio_stages": {
+    "stage0_2sat_n1000_ms": 0.67595,
+    "stage1_php20_ms": 0.482629,
+    "stage1b_tseitin128_scrambled_ms": 0.117713,
+    "stage2_medina200_scrambled_ms": 0.943065
+  },
+  "gpu_spinor_ab": [
+    {"n": 100, "base_1w_pct": 100, "evolved_1w_pct": 100, "base_64w_pct": 100, "base_64w_ms": 0.542824, "evolved_64w_pct": 100, "evolved_64w_ms": 0.0948533},
+    {"n": 150, "base_1w_pct": 100, "evolved_1w_pct": 100, "base_64w_pct": 100, "base_64w_ms": 0.345971, "evolved_64w_pct": 100, "evolved_64w_ms": 0.144275},
+    {"n": 200, "base_1w_pct": 83.3333, "evolved_1w_pct": 100, "base_64w_pct": 100, "base_64w_ms": 0.488395, "evolved_64w_pct": 100, "evolved_64w_ms": 0.184083}
+  ],
+  "family_r_unsat": [
+    {"n": 65, "count": 5, "plain_conf": 77, "plain_lits": 339, "plain_ms": 0.262375, "evolved_conf": 42, "evolved_lits": 155, "evolved_ms": 1.08841, "lit_reduction_x": 2.1871},
+    {"n": 85, "count": 5, "plain_conf": 181, "plain_lits": 1137, "plain_ms": 0.731878, "evolved_conf": 83, "evolved_lits": 344, "evolved_ms": 1.66819, "lit_reduction_x": 3.30523},
+    {"n": 105, "count": 5, "plain_conf": 496, "plain_lits": 4032, "plain_ms": 6.78799, "evolved_conf": 227, "evolved_lits": 1355, "evolved_ms": 9.34054, "lit_reduction_x": 2.97565},
+    {"n": 125, "count": 5, "plain_conf": 988, "plain_lits": 8715, "plain_ms": 11.2554, "evolved_conf": 415, "evolved_lits": 2629, "evolved_ms": 12.5938, "lit_reduction_x": 3.31495},
+    {"n": 145, "count": 5, "plain_conf": 1604, "plain_lits": 17669, "plain_ms": 41.7951, "evolved_conf": 773, "evolved_lits": 5597, "evolved_ms": 54.118, "lit_reduction_x": 3.15687}
+  ],
+  "family_r_exp_c": {"plain": 0.0717293, "evolved": 0.0664133},
+  "sharing_router": [
+    {"label": "PHP(6)", "plain_lits": 8623, "plain_ms": 10.4318, "router_lits": 2978, "router_ms": 0.259741, "ratio": 0.345355, "route": "ER:B_arity3_cook_mutex"},
+    {"label": "PHP(6)-scrambled", "plain_lits": 7233, "plain_ms": 7.57615, "router_lits": 2978, "router_ms": 0.26625, "ratio": 0.411724, "route": "ER:B_arity3_cook_mutex"},
+    {"label": "PHP(7)", "plain_lits": 62431, "plain_ms": 304.817, "router_lits": 5393, "router_ms": 0.342473, "ratio": 0.0863834, "route": "ER:B_arity3_cook_mutex"},
+    {"label": "Tseitin(30)", "plain_lits": 1400, "plain_ms": 0.469021, "router_lits": 122, "router_ms": 0.238994, "ratio": 0.0871429, "route": "ER:C_gf2_parity_cert"},
+    {"label": "Tseitin(32)-scr", "plain_lits": 7652, "plain_ms": 14.0997, "router_lits": 65, "router_ms": 0.557305, "ratio": 0.00849451, "route": "ER:C_gf2_parity_cert"},
+    {"label": "Rand(80,s3)", "plain_lits": 836, "plain_ms": 1.30852, "router_lits": 836, "router_ms": 1.64361, "ratio": 1, "route": "FALSE_TRIGGER_RESUME_CDCL"},
+    {"label": "Rand(80,s4)", "plain_lits": 1117, "plain_ms": 1.67729, "router_lits": 1117, "router_ms": 1.79177, "ratio": 1, "route": "FALSE_TRIGGER_RESUME_CDCL"}
+  ]
+}

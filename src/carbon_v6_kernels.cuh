@@ -717,7 +717,8 @@ __global__ void k_loxo_multipole_attn_step(
     }
 
     // Pass B: Fast 1-vector scan over sealed blocks -> global m_ref & exact Jensen lower bound
-    __shared__ float s_sc[256]; // up to 256 blocks = 16,384 patches = 64 KB!
+    __shared__ float s_sc[512]; // up to 512 blocks = 32,768 patches = 128 KB!
+    if (n_blks > 512) n_blks = 512;
     float m_ref = m_loc;
     for (int bi = 0; bi < n_blks; ++bi) {
         int b_slot = ((b_start_abs + bi) * MP_BLK_SZ % max_cache) / MP_BLK_SZ;

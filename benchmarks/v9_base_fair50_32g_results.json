@@ -1,0 +1,19 @@
+{
+  "match": "V9-Base (32g @ 200ms) vs FULL HexODE S7 (CPU 1T)",
+  "games": 32,
+  "carbon_wins": 13,
+  "carbon_black_wins": 8,
+  "carbon_white_wins": 5,
+  "win_pct": 40.62,
+  "wilson_95_ci": [
+    25.5,
+    57.7
+  ],
+  "delta_elo": -65.9,
+  "carbon_ms_per_mv": 146.54,
+  "hexode_ms_per_mv": 124.25,
+  "carbon_nps": 5403.2,
+  "hexode_nps": 0.1,
+  "cirno_verifier_pass": true,
+  "csv": "benchmarks/v9_base_fair50_32g_vs_s7.csv"
+}

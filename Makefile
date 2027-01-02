@@ -7,9 +7,22 @@ ARCH ?= sm_120a
 NVFLAGS := -O3 -std=c++17 -arch=$(ARCH) -Xcompiler -Wall,-Wextra,-O3
 
 CB6_DEPS := src/carbon_v6_cuda.cu src/carbon_v6_kernels.cuh src/carbon_v5_kernels.cuh src/carbon_lang_kernels.cuh \
-            src/carbon_flat_multipole_kv.cuh src/carbon_barzakh_svd.h src/carbon_faraid_sparsemax.cuh src/carbon_epistemic_firewall.h
+            src/carbon_flat_multipole_kv.cuh src/carbon_barzakh_svd.h src/carbon_faraid_sparsemax.cuh \
+            src/carbon_epistemic_firewall.h src/carbon_socratic_cartridge.h
 
-all: build/carbon_v6_cuda build/carbon_v6_50m_cuda build/carbon_v5_cuda build/carbon_lang_cuda build/carbon_sleep_daemon build/carbon_open_harvester build/carbon_teacher_distill build/carbon_v3_cuda build/carbon_v3
+all: build/carbon_v6_loop_cuda build/carbon_v6_chiral_cuda build/carbon_v6_50m_chiral_cuda build/carbon_v6_cuda build/carbon_v6_50m_cuda build/carbon_v5_cuda build/carbon_lang_cuda build/carbon_sleep_daemon build/carbon_open_harvester build/carbon_teacher_distill build/carbon_v3_cuda build/carbon_v3
+
+build/carbon_v6_loop_cuda: $(CB6_DEPS)
+	@mkdir -p build
+	$(NVCC) $(NVFLAGS) -DCB6_LOOP -DCB6_CHIRAL_GQA src/carbon_v6_cuda.cu -o $@
+
+build/carbon_v6_chiral_cuda: $(CB6_DEPS)
+	@mkdir -p build
+	$(NVCC) $(NVFLAGS) -DCB6_CHIRAL_GQA src/carbon_v6_cuda.cu -o $@
+
+build/carbon_v6_50m_chiral_cuda: $(CB6_DEPS)
+	@mkdir -p build
+	$(NVCC) $(NVFLAGS) -DCB6_50M -DCB6_CHIRAL_GQA src/carbon_v6_cuda.cu -o $@
 
 build/carbon_v6_cuda: $(CB6_DEPS)
 	@mkdir -p build
